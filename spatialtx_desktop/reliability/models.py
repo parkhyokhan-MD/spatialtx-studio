@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 
-RELIABILITY_SCHEMA_VERSION = "v0.65-reliability-v3-metric-qc"
+RELIABILITY_SCHEMA_VERSION = "v0.68-p0-metric-gates-sample-matrix-v1"
 RELIABILITY_STATES = (
     "low_activity",
     "c_dominant_active",

@@ -2,6 +2,21 @@
 
 All notable public and development changes to SpatialTX Studio Desktop are recorded here.
 
+## v0.68-dev P0 — 2026-09-10 (internal stabilization)
+
+- Gated every Reliability pair/legacy-compatibility/axis inference path with independent metric support and finite-eligible-only BH correction; unsupported CI/p/FDR stay missing.
+- Preserved sample/pair/role/axis identities in matrices, rejected duplicate identities, and made repeated/order-independent exports deterministic.
+- Internal schema: `v0.68-p0-metric-gates-sample-matrix-v1`; no public version bump or GitHub publication.
+- 276 tests passed; two six-pair runs completed; descriptive baseline unchanged. One eligible Balance compatibility q changes after four invalid internal companion p values are excluded. See `docs/P0_STABILIZATION_20260910.md` for all counts and exact changes.
+
+## v0.68-dev — 2026-09-09 (local development)
+
+- Connected existing B/A/D metrics to existing raw, unsmoothed H/V observational contexts, separately for each Pre/Post slide.
+- Added source/common support and gene-coverage QC, provenance, sample-preserving CSV/matrix/heatmap exports, and a Context dependence UI tab.
+- Withheld all new context p-values/FDR pending spatial-null calibration; coefficients are descriptive, not specimen-level treatment inference.
+- Exposed optional calculation/export errors and preserved completed legacy tables when the context heatmap fails.
+- Kept historical v0.65 outputs and methods separate; see `RELEASE_NOTES_v0_68_dev.md` for limitations not resolved by this focused integration.
+
 ## v0.65 — 2026-08-24
 
 - Added three v0.65 release screenshots covering Reliability metric-level QC, score-domain audit, and the observational H/V joint-state spatial map.

@@ -8,6 +8,7 @@ import pandas as pd
 from scipy import stats
 
 from .models import AxisReliabilityResult, ReliabilityConfig
+from .support import metric_support, support_state
 
 
 DEPENDENCE_COLUMNS = [
@@ -30,10 +31,13 @@ DEPENDENCE_COLUMNS = [
 ]
 
 
-def bh_adjust(pvalues: Sequence[float]) -> np.ndarray:
+def bh_adjust(pvalues: Sequence[float], eligible: Sequence[bool] | None = None) -> np.ndarray:
     values = np.asarray(pvalues, dtype=float)
     adjusted = np.full(values.shape, np.nan, dtype=float)
-    finite_indices = np.flatnonzero(np.isfinite(values))
+    eligibility = np.ones(values.shape, dtype=bool) if eligible is None else np.asarray(eligible, dtype=bool)
+    if eligibility.shape != values.shape:
+        raise ValueError("BH eligibility mask must match p-values.")
+    finite_indices = np.flatnonzero(np.isfinite(values) & eligibility)
     if not len(finite_indices):
         return adjusted
     finite_values = values[finite_indices]
@@ -129,6 +133,8 @@ def compute_axis_dependence(
     config: ReliabilityConfig | Mapping | None = None,
     *,
     sample_id: str = "",
+    pair_label: str = "",
+    sample_role: str = "",
     permutation_groups: Sequence[int] | None = None,
 ) -> pd.DataFrame:
     """Report inter-axis dependence without transforming or removing axes."""
@@ -181,7 +187,16 @@ def compute_axis_dependence(
     ) in enumerate(comparisons):
         pearson, spearman, valid = _correlations(left, right)
         rng = np.random.default_rng(np.random.SeedSequence([int(cfg.seed), index]))
-        support_checks: list[tuple[bool, str]] = []
+        metric_codes = {"balance_B": "B", "activity_A": "A", "direction_D": "D"}
+        left_mask, left_support = metric_support(result_i, metric_codes[metric_i], cfg)
+        right_mask, right_support = metric_support(result_j, metric_codes[metric_j], cfg)
+        valid = valid & left_mask & right_mask
+        common_state, common_reason = support_state(int(valid.sum()), valid.sum()/n_spots if n_spots else 0., cfg)
+        support_checks: list[tuple[bool, str]] = [
+            (left_support["inference_eligible"], "left:" + left_support["qc_reason"]),
+            (right_support["inference_eligible"], "right:" + right_support["qc_reason"]),
+            (common_state == "PASS", "common:" + common_reason),
+        ]
         if metric_i == "direction_D":
             support_checks.append(_direction_inference_support(result_i, cfg))
         if metric_j == "direction_D":
@@ -198,7 +213,8 @@ def compute_axis_dependence(
         )
         valid_count = int(valid.sum())
         if not metric_inference_eligible:
-            qc_status = "insufficient_direction_defined_support"
+            qc_status = ("insufficient_direction_defined_support" if "direction_D" in (metric_i, metric_j)
+                         else "insufficient_metric_support")
         elif valid_count < int(cfg.minimum_valid_spots):
             qc_status = "insufficient_valid_spots"
         elif not np.isfinite(pearson) or not np.isfinite(spearman):
@@ -226,7 +242,9 @@ def compute_axis_dependence(
             "permutation_scope": "within_supplied_groups" if groups is not None else "within_sample_global",
         })
     table = pd.DataFrame(rows, columns=DEPENDENCE_COLUMNS)
-    table["bh_fdr"] = bh_adjust(table["permutation_p_value"].to_numpy(dtype=float))
+    table["pair_label"] = str(pair_label)
+    table["sample_role"] = str(sample_role)
+    table["bh_fdr"] = bh_adjust(table["permutation_p_value"].to_numpy(dtype=float), table["metric_inference_eligible"])
     return table
 
 
@@ -234,15 +252,46 @@ def direction_dependence_matrix(
     table: pd.DataFrame,
     axis_names: Sequence[str],
 ) -> pd.DataFrame:
-    axes = [str(axis) for axis in axis_names]
+    axes = sorted(set(str(axis) for axis in axis_names)
+                  | (set(table.axis_i.astype(str)) | set(table.axis_j.astype(str)) if not table.empty else set()))
     matrix = pd.DataFrame(np.nan, index=axes, columns=axes, dtype=float)
     for axis in axes:
         matrix.loc[axis, axis] = 1.0
     if table.empty:
         return matrix
-    rows = table.loc[table["dependence_type"].eq("direction_dependence")]
-    for _, row in rows.iterrows():
-        value = float(row["pearson_correlation"])
-        matrix.loc[str(row["axis_i"]), str(row["axis_j"])] = value
-        matrix.loc[str(row["axis_j"]), str(row["axis_i"])] = value
-    return matrix
+    data = canonical_dependence_table(table)
+    matrices = []
+    for identity, sample in data.groupby(["pair_label", "sample_id", "sample_role"], sort=True, dropna=False):
+        local = matrix.copy()
+        rows = sample.loc[sample["dependence_type"].eq("direction_dependence")]
+        for _, row in rows.iterrows():
+            value = float(row["pearson_correlation"])
+            local.loc[str(row["axis_i"]), str(row["axis_j"])] = value
+            local.loc[str(row["axis_j"]), str(row["axis_i"])] = value
+        local.index = pd.MultiIndex.from_tuples(
+            [(*identity, "direction_dependence", axis) for axis in local.index],
+            names=["pair_label", "sample_id", "sample_role", "analysis_type", "axis"],
+        )
+        matrices.append(local)
+    return pd.concat(matrices).sort_index()
+
+
+def canonical_dependence_table(table):
+    """Reject duplicate result identities instead of silently accepting last-wins."""
+    if table.empty:
+        return table.copy()
+    data = table.copy().reset_index(drop=True)
+    for name in ("pair_label", "sample_id", "sample_role"):
+        if name not in data:
+            data[name] = ""  # backward-compatible single anonymous sample API
+        data[name] = data[name].fillna("").astype(str)
+    keys = ["pair_label", "sample_id", "sample_role", "dependence_type",
+            "axis_i", "axis_j", "metric_i", "metric_j"]
+    identities = data[keys].copy()
+    symmetric = identities.metric_i.eq(identities.metric_j)
+    for index in identities.index[symmetric]:
+        identities.loc[index, ["axis_i", "axis_j"]] = sorted(
+            [str(identities.loc[index, "axis_i"]), str(identities.loc[index, "axis_j"])])
+    if identities.duplicated(keys).any():
+        raise ValueError("Duplicate axis-dependence result identity; refusing overwrite.")
+    return data.sort_values(keys, kind="stable").reset_index(drop=True)

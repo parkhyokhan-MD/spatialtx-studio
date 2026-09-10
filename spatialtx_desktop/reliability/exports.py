@@ -10,7 +10,8 @@ import pandas as pd
 
 from ..graph.metadata import json_safe
 from .core import compute_axis_reliability, summarize_axis
-from .dependence import bh_adjust
+from .dependence import bh_adjust, canonical_dependence_table, direction_dependence_matrix
+from .support import metric_support
 from .models import (
     RELIABILITY_SCHEMA_VERSION,
     AxisReliabilityResult,
@@ -224,6 +225,9 @@ def build_metric_qc_table(
             "direction_descriptive_value": _median(result.direction_D),
             "ca_fraction_descriptive_value": _median(result.ca_fraction),
         })
+        for metric in ("B", "A", "CA_strength"):
+            _, support = metric_support(result, metric, cfg)
+            rows[-1].update({f"{metric}_{key}": value for key, value in support.items()})
     return pd.DataFrame(rows)
 
 
@@ -253,38 +257,40 @@ def _legacy_balance_bh_fdr_compatibility(
     post: AxisReliabilityResult,
     config: ReliabilityConfig,
 ) -> float:
-    """Reproduce the v0.65-v1 mixed-metric B correction without exporting it as Activity.
+    """Retain the old Balance family source/seed, but gate every companion.
 
     v1 corrected B together with A/D/CA p-values computed from the signed C/S
     arrays whenever the old absolute-count-only gate passed.  The corrected
     Activity contract changes those companion p-values and would therefore
     change the established ``delta_B_bh_fdr`` field despite identical B data.
-    This isolated compatibility path preserves that one legacy field.  New
+    P0 removes unsupported companion p values, so eligible Balance q can change
+    with the corrected family size. This is not an Activity source. New
     source-correct FDR is exported separately as
     ``delta_B_reliability_v2_bh_fdr``.
     """
 
     legacy_pre = compute_axis_reliability(pre.C, pre.S, config, axis=pre.axis)
     legacy_post = compute_axis_reliability(post.C, post.S, config, axis=post.axis)
-    old_pair_domain_valid = (
-        int(legacy_pre.valid_input.sum()) >= int(config.minimum_valid_spots)
-        and int(legacy_post.valid_input.sum()) >= int(config.minimum_valid_spots)
-    )
     p_values: list[float] = []
+    eligibility: list[bool] = []
     for metric_name, attribute in RELIABILITY_PAIR_METRICS.items():
-        if metric_name != "B" and not old_pair_domain_valid:
+        pre_mask, pre_support = metric_support(legacy_pre, metric_name, config)
+        post_mask, post_support = metric_support(legacy_post, metric_name, config)
+        eligible = pre_support["inference_eligible"] and post_support["inference_eligible"]
+        eligibility.append(eligible)
+        if not eligible:
             p_values.append(np.nan)
             continue
         offset = _stable_seed_offset(pair_label, pre.axis, metric_name)
         seed_sequence = np.random.SeedSequence([int(config.seed), offset])
         _bootstrap_seed, permutation_seed = seed_sequence.spawn(2)
         p_values.append(_label_permutation_p(
-            getattr(legacy_pre, attribute),
-            getattr(legacy_post, attribute),
+            getattr(legacy_pre, attribute)[pre_mask],
+            getattr(legacy_post, attribute)[post_mask],
             int(config.permutation_iterations),
             np.random.default_rng(permutation_seed),
         ))
-    return float(bh_adjust(p_values)[0])
+    return float(bh_adjust(p_values, eligibility)[0])
 
 
 def build_pair_summary(
@@ -427,6 +433,7 @@ def build_pair_summary(
         else np.nan
     )
     p_columns: list[str] = []
+    eligibility: list[bool] = []
     for metric_name, attribute in RELIABILITY_PAIR_METRICS.items():
         pre_values = getattr(pre, attribute)
         post_values = getattr(post, attribute)
@@ -436,23 +443,26 @@ def build_pair_summary(
         offset = _stable_seed_offset(pair_label, pre.axis, metric_name)
         seed_sequence = np.random.SeedSequence([int(cfg.seed), offset])
         bootstrap_seed, permutation_seed = seed_sequence.spawn(2)
+        pre_mask, pre_support = metric_support(pre, metric_name, cfg)
+        post_mask, post_support = metric_support(post, metric_name, cfg)
         metric_inference_eligible = (
             direction_inference_eligible
             if metric_name == "D"
             else ca_inference_eligible
             if metric_name == "CA_fraction"
-            else True
+            else pre_support["inference_eligible"] and post_support["inference_eligible"]
         )
+        eligibility.append(metric_inference_eligible)
         if metric_inference_eligible:
             ci_low, ci_high = _bootstrap_delta_ci(
-                pre_values,
-                post_values,
+                pre_values[pre_mask],
+                post_values[post_mask],
                 int(cfg.bootstrap_iterations),
                 np.random.default_rng(bootstrap_seed),
             )
             p_value = _label_permutation_p(
-                pre_values,
-                post_values,
+                pre_values[pre_mask],
+                post_values[post_mask],
                 int(cfg.permutation_iterations),
                 np.random.default_rng(permutation_seed),
             )
@@ -474,8 +484,18 @@ def build_pair_summary(
             row[f"delta_{metric_name}_inference_eligible"] = metric_inference_eligible
             row[f"delta_{metric_name}_inference_qc_status"] = row[f"{qc_prefix}_qc_status"]
             row[f"delta_{metric_name}_inference_qc_reason"] = row[f"{qc_prefix}_qc_reason"]
+        else:
+            for role, support in (("pre", pre_support), ("post", post_support)):
+                row.update({f"{role}_{metric_name}_{key}": value for key, value in support.items()})
+            status = ("FAIL" if "FAIL" in (pre_support["qc_status"], post_support["qc_status"])
+                      else "CAUTION" if not metric_inference_eligible else "PASS")
+            row[f"delta_{metric_name}_inference_eligible"] = metric_inference_eligible
+            row[f"delta_{metric_name}_inference_qc_status"] = status
+            row[f"delta_{metric_name}_inference_qc_reason"] = (
+                f"Pre={pre_support['qc_reason']} | Post={post_support['qc_reason']}"
+            )
         p_columns.append(f"delta_{metric_name}_permutation_p_value")
-    q_values = bh_adjust([row[column] for column in p_columns])
+    q_values = bh_adjust([row[column] for column in p_columns], eligibility)
     for metric_name, q_value in zip(RELIABILITY_PAIR_METRICS, q_values):
         row[f"delta_{metric_name}_bh_fdr"] = q_value
     row["delta_B_reliability_v3_bh_fdr"] = row["delta_B_bh_fdr"]
@@ -485,16 +505,16 @@ def build_pair_summary(
         pre,
         post,
         cfg,
-    )
+    ) if eligibility[0] else np.nan
     row["delta_B_bh_fdr_scope"] = (
-        "legacy_v0.65-v1_mixed_metric_compatibility; signed C/S used only to preserve this "
-        "existing multiplicity field, never as the v2 Activity source"
+        "P0-gated legacy mixed-source compatibility family; each companion needs its own "
+        "support PASS; eligible finite p only; never an Activity source"
     )
     row["delta_B_reliability_v2_bh_fdr_scope"] = (
-        "compatibility alias of the v0.65-v3 source-correct, metric-QC-gated family"
+        "compatibility alias of the P0 all-metric-gated source-correct family"
     )
     row["delta_B_reliability_v3_bh_fdr_scope"] = (
-        "v0.65-v3 source-correct family; finite eligible p-values only; ineligible D/CA_fraction remain NaN"
+        "P0 source-correct family; finite eligible p-values only; all ineligible metrics remain NaN"
     )
 
     pre_summary, post_summary = summarize_axis(pre), summarize_axis(post)
@@ -542,6 +562,31 @@ def plot_dependence_heatmap(matrix: pd.DataFrame, output: Path) -> Path:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
+    if isinstance(matrix.index, pd.MultiIndex):
+        groups = list(matrix.groupby(level=[0, 1, 2, 3], sort=True, dropna=False))
+        columns = min(3, len(groups))
+        rows = (len(groups) + columns - 1) // columns
+        fig, panels = plt.subplots(rows, columns, figsize=(5 * columns, 4.5 * rows + 0.7), squeeze=False)
+        for ax, (identity, sample) in zip(panels.flat, groups):
+            values = sample.to_numpy(dtype=float)
+            plot = ax.imshow(values, vmin=-1, vmax=1, cmap="coolwarm")
+            ax.set_xticks(range(len(sample.columns)), sample.columns, rotation=45, ha="right")
+            ax.set_yticks(range(len(sample)), sample.index.get_level_values("axis"))
+            ax.set_title(" | ".join(identity[:3]) + "\nDirection — Pearson", fontsize=9)
+            for i in range(len(sample)):
+                for j in range(len(sample.columns)):
+                    value = values[i, j]
+                    ax.text(j, i, "NA" if not np.isfinite(value) else f"{value:.2f}", ha="center", va="center", fontsize=8)
+            fig.colorbar(plot, ax=ax, shrink=.7)
+        for ax in list(panels.flat)[len(groups):]:
+            ax.axis("off")
+        fig.suptitle("Sample-specific axis dependence; no pooling or last-sample replacement")
+        fig.text(.5, .01, "Descriptive correlation display; no orthogonalization or treatment inference.", ha="center", fontsize=8)
+        fig.tight_layout(rect=(0, .04, 1, .97))
+        fig.savefig(output, dpi=180, bbox_inches="tight")
+        plt.close(fig)
+        return output
 
     fig, ax = plt.subplots(figsize=(7.0, 5.5))
     if matrix.empty or len(matrix) < 2:
@@ -650,6 +695,11 @@ def write_reliability_sidecars(
     cfg = ReliabilityConfig.from_value(config)
     cfg.validate()
     root = Path(run_dir)
+    if not result.axis_dependence_long.empty:
+        # Derive from the authoritative full long table; reject stale/lossy caller matrices.
+        result.axis_dependence_long = canonical_dependence_table(result.axis_dependence_long)
+        axes = sorted(set(result.axis_dependence_long.axis_i) | set(result.axis_dependence_long.axis_j))
+        result.axis_dependence_matrix = direction_dependence_matrix(result.axis_dependence_long, axes)
     files = [
         _write_csv(root / "reliability_spot_results.csv", result.spot_results),
         _write_csv(root / "reliability_pair_summary.csv", result.pair_summary),
@@ -676,7 +726,11 @@ def write_reliability_sidecars(
     )
     files.append(diagnostic_json_path)
     matrix_path = root / "axis_dependence_matrix.csv"
-    result.axis_dependence_matrix.to_csv(matrix_path, index=True, index_label="axis")
+    result.axis_dependence_matrix.to_csv(
+        matrix_path, index=True,
+        index_label=(result.axis_dependence_matrix.index.names
+                     if isinstance(result.axis_dependence_matrix.index, pd.MultiIndex) else "axis"),
+    )
     files.append(matrix_path)
     heatmap_path = root / "axis_dependence_heatmap.png"
     files.append(plot_dependence_heatmap(result.axis_dependence_matrix, heatmap_path))
@@ -695,11 +749,11 @@ def write_reliability_sidecars(
         "state_fraction_denominator": "classified_valid_spots",
         "metric_defined_fraction_denominator": "valid_input_n",
         "metric_inference_eligibility_rule": (
-            "Direction/CA_fraction require PASS in both Pre and Post: defined_n >= "
-            "minimum_valid_spots and defined_fraction >= minimum_valid_fraction"
+            "All metrics require independent PASS in both slides: support_n >= minimum_valid_spots "
+            "and support_fraction >= minimum_valid_fraction; Direction/CA_fraction retain defined and upstream gates"
         ),
         "metric_inference_missing_value_policy": (
-            "Ineligible Direction/CA_fraction bootstrap CI, permutation p, and BH-FDR remain NaN/null"
+            "All ineligible metrics: bootstrap CI, permutation p, and BH-FDR remain NaN/null"
         ),
         "bh_fdr_missing_value_policy": "finite eligible p-values only; NaN positions remain NaN",
         "dependence_policy": "reported_only_no_axis_transformation",
@@ -712,10 +766,12 @@ def write_reliability_sidecars(
         "inference_warning": DESCRIPTIVE_INFERENCE_WARNING,
         "H_V_reinterpreted_as_paired_pole_axes": False,
         "axis_weights": {
-            str(axis): 1.0 for axis in result.axis_dependence_matrix.index
+            str(axis): 1.0 for axis in result.axis_dependence_matrix.columns
         },
         "pan_cancer_weight": 1.0,
-        "axis_count": int(len(result.axis_dependence_matrix)),
+        "axis_count": int(len(result.axis_dependence_matrix.columns)),
+        "axis_matrix_identity": ["pair_label", "sample_id", "sample_role", "analysis_type", "axis"],
+        "axis_matrix_policy": "sample_keyed_when_nonempty; default_single_axis_placeholder_preserved",
         "spot_row_count": int(len(result.spot_results)),
         "pair_summary_row_count": int(len(result.pair_summary)),
         "metric_qc_row_count": int(len(result.metric_qc)),

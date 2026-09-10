@@ -27,6 +27,80 @@ from .comparative.multi_pair import (
     validate_pair_specs,
 )
 from .reliability.models import ReliabilityConfig
+from .version import __version__
+
+
+def _context_dependence_status(qc: dict | None) -> str:
+    """Keep an unperformed audit visibly different from a successful audit."""
+    qc = qc or {}
+    labels = {
+        "disabled": "Disabled",
+        "not_requested": "Not requested",
+        "completed": "Completed",
+        "completed_with_warnings": "Completed with QC warnings",
+        "unavailable": "Unavailable",
+        "calculation_error": "Calculation error",
+        "export_error": "Export error",
+    }
+    status = str(qc.get("status", "not_run"))
+    label = labels.get(status, "Not run" if status == "not_run" else status)
+    reason = str(qc.get("reason", "")).strip()
+    return f"Context dependence: {label}" + (f" — {reason}" if reason else "")
+
+
+def _context_dependence_for_display(table: pd.DataFrame) -> pd.DataFrame:
+    """Expose why inferential results are N/A beside descriptive correlations."""
+    display = table.copy()
+    if not display.empty:
+        display["inferential_test"] = "p/FDR: N/A — spatial_null_not_calibrated"
+    return display
+
+
+def _axis_dependence_status(table: pd.DataFrame, qc: dict | None) -> str:
+    if not table.empty:
+        return f"Axis dependence: {len(table)} paired-axis comparisons"
+    qc = qc or {}
+    if qc.get("calculation_errors"):
+        return "Axis dependence unavailable — Reliability calculation errors; see Status log."
+    if not qc:
+        return "Axis dependence not run — Reliability Layer disabled or not requested."
+    if len(qc.get("paired_pole_axes", [])) < 2:
+        return (
+            "Axis dependence not run — insufficient_paired_axes: at least two paired-pole axes "
+            "are required. C/S with H/V is shown in Context dependence."
+        )
+    return "Axis dependence unavailable — no eligible paired-axis comparisons."
+
+
+def _multi_pair_completion_status(result: MultiPairRunResult) -> str:
+    passed = int(result.pair_results.get("status", pd.Series(dtype=str)).eq("PASS").sum())
+    text = f"Multi-Pair complete: {passed}/{len(result.pair_results)} pairs passed."
+    reliability_qc = getattr(result, "reliability_qc", {}) or {}
+    errors = reliability_qc.get("calculation_errors", [])
+    if errors or reliability_qc.get("status") == "completed_with_calculation_errors":
+        count = f" ({len(errors)})" if errors else ""
+        text += f" Reliability calculation errors{count}; see Status log."
+    context_qc = getattr(result, "context_dependence_qc", {}) or {}
+    context_status = context_qc.get("status")
+    if context_status == "calculation_error":
+        text += " Context dependence calculation error; see Status log."
+    elif context_status == "export_error":
+        text += " Context dependence export error; legacy results retained; see Status log."
+    elif context_status in {"completed_with_warnings", "unavailable"}:
+        text += " " + _context_dependence_status(context_qc) + "."
+    return text + f" Results: {result.run_dir}"
+
+
+def _calculation_error_detail(error) -> str:
+    """Accept structured audit errors and older plain-text error messages."""
+    if not isinstance(error, dict):
+        return str(error)
+    location = " ".join(
+        str(error[key]) for key in ("pair_label", "sample_role", "sample_id")
+        if error.get(key)
+    )
+    reason = str(error.get("error") or error.get("reason") or "calculation failed")
+    return f"{location}: {reason}" if location else reason
 
 
 def _reliability_summary_for_display(table: pd.DataFrame) -> pd.DataFrame:
@@ -126,6 +200,8 @@ class MultiPairAnalysisPanel(ttk.Frame):
         self.status_var = tk.StringVar(
             value=f"Ready. Configure 1–{MAX_MULTI_PAIRS} complete Pre/Post pairs."
         )
+        self.context_dependence_status_var = tk.StringVar(value=_context_dependence_status(None))
+        self.axis_dependence_status_var = tk.StringVar(value="Axis dependence: Not run")
         self.figure_var = tk.StringVar()
         self.figure_label_to_path: dict[str, Path] = {}
         self.comparability_config = ComparabilityConfig()
@@ -134,7 +210,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
         self.after(100, self._poll)
 
     def _build(self) -> None:
-        intro = ttk.LabelFrame(self, text="Paired Spatial Comparison — v0.65", padding=9)
+        intro = ttk.LabelFrame(self, text=f"Paired Spatial Comparison — v{__version__}", padding=9)
         intro.pack(fill="x")
         ttk.Label(
             intro,
@@ -249,7 +325,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
         reliability_controls.grid(row=4, column=0, columnspan=8, sticky="ew", pady=(7, 0))
         ttk.Checkbutton(
             reliability_controls,
-            text="Enable v0.65 Reliability Layer (additive sidecars)",
+            text=f"Enable v{__version__} Reliability Layer (additive sidecars)",
             variable=self.reliability_layer_var,
         ).pack(side="left")
         ttk.Label(reliability_controls, text="epsilon").pack(side="left", padx=(12, 4))
@@ -311,7 +387,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
         self.result_tabs.add(spatial_tab, text="2  Spatial organization")
         self.result_tabs.add(context_tab, text="H/V Context")
         self.result_tabs.add(reliability_tab, text="3  Specimen reliability")
-        self.result_tabs.add(axis_reliability_tab, text="v0.65 Reliability")
+        self.result_tabs.add(axis_reliability_tab, text=f"v{__version__} Reliability")
         self.result_tabs.add(overview_tab, text="Multiaxial Overview")
         self.result_tabs.add(figure_tab, text="Figure")
         self.result_tabs.add(log_tab, text="Status log")
@@ -404,18 +480,41 @@ class MultiPairAnalysisPanel(ttk.Frame):
             justify="left",
         ).pack(anchor="w", fill="x")
         reliability_notebook = ttk.Notebook(axis_reliability_tab)
+        self.reliability_notebook = reliability_notebook
         reliability_notebook.pack(fill="both", expand=True, pady=(5, 0))
         reliability_summary_tab = ttk.Frame(reliability_notebook, padding=4)
         reliability_audit_tab = ttk.Frame(reliability_notebook, padding=4)
         reliability_dependence_tab = ttk.Frame(reliability_notebook, padding=4)
+        context_dependence_tab = ttk.Frame(reliability_notebook, padding=4)
         reliability_domain_tab = ttk.Frame(reliability_notebook, padding=4)
         reliability_notebook.add(reliability_summary_tab, text="Pre/Post summary")
         reliability_notebook.add(reliability_audit_tab, text="Gene audit & coverage")
         reliability_notebook.add(reliability_dependence_tab, text="Axis dependence")
+        reliability_notebook.add(context_dependence_tab, text="Context dependence")
         reliability_notebook.add(reliability_domain_tab, text="Score domain")
         self.axis_reliability_tree = self._table(reliability_summary_tab, height=10)
         self.reliability_audit_tree = self._table(reliability_audit_tab, height=10)
+        ttk.Label(
+            reliability_dependence_tab,
+            textvariable=self.axis_dependence_status_var,
+            foreground="#475569", wraplength=1050, justify="left",
+        ).pack(anchor="w", fill="x")
         self.axis_dependence_tree = self._table(reliability_dependence_tab, height=10)
+        ttk.Label(
+            context_dependence_tab,
+            text=(
+                "B/A/D with H/V and H with V: descriptive spot-level correlations, "
+                "calculated separately for each Pre and Post slide. p/FDR: N/A — spatial null "
+                "not calibrated. Support eligibility describes usable data, not inferential validity."
+            ),
+            foreground="#0f766e", wraplength=1050, justify="left",
+        ).pack(anchor="w", fill="x")
+        ttk.Label(
+            context_dependence_tab,
+            textvariable=self.context_dependence_status_var,
+            foreground="#475569", wraplength=1050, justify="left",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+        self.context_dependence_tree = self._table(context_dependence_tab, height=10)
         self.score_domain_tree = self._table(reliability_domain_tab, height=10)
         ttk.Label(
             overview_tab,
@@ -482,7 +581,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
             "- H/V are optional. Missing H/V values are displayed as not available and never fail C/S/FRAME2.6 analysis.\n"
             "- H/V do not modify C, S, R, transition masks, interface/diffuse metrics, or Type A/B/C. They are not "
             "combined with the three result layers into a response score.\n\n"
-            "OPTIONAL v0.65 RELIABILITY LAYER\n"
+            f"OPTIONAL v{__version__} RELIABILITY LAYER\n"
             "• Disabled by default. When disabled, v0.6 outputs and run metadata are unchanged.\n"
             "• Legacy signed Balance uses the preserved v0.6 C/S arrays. Activity/Direction/co-activation use a separate "
             "pre-z-score nonnegative program abundance from the same genes; neither source replaces the other.\n"
@@ -497,7 +596,12 @@ class MultiPairAnalysisPanel(ttk.Frame):
             "only low_activity, c_dominant_active, s_dominant_active, and active_coactivation_candidate.\n"
             "• Strict canonical gene overlap blocks the reliability run after writing its audit. Axis dependence is QC only; "
             "axes are never orthogonalized, transformed, or removed.\n"
-            "• H/V are included in cross-exclusivity and coverage audit but are not treated as paired-pole reliability axes.\n\n"
+            "• H/V are included in cross-exclusivity and coverage audit but are not treated as paired-pole reliability axes.\n"
+            "• Context dependence reports B/A/D with H/V and H with V separately for each Pre and Post slide. "
+            "Pearson/Spearman correlations describe association. High correlation is a QC warning; "
+            "biological coupling is possible.\n"
+            "• Context dependence p/FDR remains N/A because a spatially calibrated null is not implemented. "
+            "Support eligibility describes usable data only.\n\n"
             "TRANSPARENT QUALITATIVE CHANGE LABELS\n"
             "• Balance class uses max(|Delta C|, |Delta S|, |Delta R|): "
             f"Minimal < {icfg.balance_moderate_abs_delta:.3g}; Moderate < {icfg.balance_large_abs_delta:.3g}; Large otherwise.\n"
@@ -687,6 +791,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
             config = self._analysis_config()
             reliability_config = self._reliability_config()
             output = self.output_var.get().strip()
+            run_tag = self.run_tag_var.get().strip() or None
             if not output:
                 raise ValueError("Choose an output root.")
             config.validate()
@@ -706,6 +811,9 @@ class MultiPairAnalysisPanel(ttk.Frame):
         ):
             self.status_var.set("Run cancelled so pair assignments can be reviewed.")
             return
+        self._clear_result_display()
+        self.axis_dependence_status_var.set("Axis dependence: Running")
+        self.context_dependence_status_var.set("Context dependence: Running")
         self.busy = True
         self.cancel_event = Event()
         self.progress.start(12)
@@ -725,7 +833,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
                     self.comparability_config,
                     progress,
                     self.cancel_event,
-                    self.run_tag_var.get().strip() or None,
+                    run_tag,
                     interpretation_config=self.interpretation_config,
                     reliability_config=reliability_config,
                 )
@@ -734,6 +842,32 @@ class MultiPairAnalysisPanel(ttk.Frame):
                 self.events.put(("error", exc))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _clear_result_display(self) -> None:
+        """Remove the previous run's values before a new run can fail or finish."""
+        self.last_result = None
+        self.open_button.configure(state="disabled")
+        for name in (
+            "interpretation_tree", "balance_tree", "spatial_tree", "context_tree",
+            "reliability_tree", "qc_tree", "axis_reliability_tree", "reliability_audit_tree",
+            "axis_dependence_tree", "context_dependence_tree", "score_domain_tree",
+            "overview_tree", "cohort_tree",
+        ):
+            self._fill_tree(getattr(self, name), pd.DataFrame(), [])
+        for widget in (self.interpretation_text, self.context_summary_text, self.log_text):
+            widget.configure(state="normal")
+            widget.delete("1.0", "end")
+            widget.configure(state="disabled")
+        self.axis_dependence_status_var.set("Axis dependence: Not run")
+        self.context_dependence_status_var.set(_context_dependence_status(None))
+        self.figure_label_to_path = {}
+        self.figure_var.set("")
+        self.figure_combo.configure(values=(), state="disabled")
+        if self._resize_job is not None:
+            self.after_cancel(self._resize_job)
+            self._resize_job = None
+        self.figure_canvas.delete("all")
+        self.current_photo = None
 
     def _cancel(self) -> None:
         if self.cancel_event is not None:
@@ -759,6 +893,8 @@ class MultiPairAnalysisPanel(ttk.Frame):
                 elif event[0] == "error":
                     self._finish_busy()
                     self.status_var.set(str(event[1]))
+                    self.axis_dependence_status_var.set("Axis dependence unavailable — run failed.")
+                    self.context_dependence_status_var.set("Context dependence unavailable — run failed.")
                     messagebox.showerror("Multi-Pair Pre/Post failed", str(event[1]), parent=self)
         except queue.Empty:
             pass
@@ -766,6 +902,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
             self.after(100, self._poll)
 
     def _load_result(self, result: MultiPairRunResult) -> None:
+        self._clear_result_display()
         self.last_result = result
         self._fill_tree(
             self.interpretation_tree,
@@ -897,6 +1034,26 @@ class MultiPairAnalysisPanel(ttk.Frame):
                 "permutation_scope",
             ],
         )
+        self.axis_dependence_status_var.set(
+            _axis_dependence_status(result.axis_dependence_long, result.reliability_qc)
+        )
+        context_qc = getattr(result, "context_dependence_qc", {}) or {}
+        self.context_dependence_status_var.set(_context_dependence_status(context_qc))
+        self._fill_tree(
+            self.context_dependence_tree,
+            _context_dependence_for_display(
+                getattr(result, "context_dependence_long", pd.DataFrame())
+            ),
+            [
+                "pair_label", "sample_role", "sample_id", "metric_i", "metric_j",
+                "pearson_correlation", "spearman_correlation", "valid_spot_count",
+                "total_spot_count", "valid_fraction", "qc_status", "qc_reason", "support_eligible",
+                "inferential_test", "inference_reason", "score_source_i", "score_source_j",
+                "score_scale_i", "score_scale_j", "source_status_i", "source_status_j",
+                "source_valid_spot_count_i", "source_valid_spot_count_j",
+                "source_valid_fraction_i", "source_valid_fraction_j",
+            ],
+        )
         self._fill_tree(
             self.score_domain_tree,
             result.reliability_score_domain_diagnostic,
@@ -925,6 +1082,14 @@ class MultiPairAnalysisPanel(ttk.Frame):
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.insert("1.0", result.summary_text + "\n\n")
+        self.log_text.insert("end", _context_dependence_status(context_qc) + "\n")
+        for error in (result.reliability_qc or {}).get("calculation_errors", []):
+            self.log_text.insert(
+                "end",
+                f"Reliability ERROR — {_calculation_error_detail(error)}\n",
+            )
+        for error in context_qc.get("calculation_errors", []):
+            self.log_text.insert("end", f"Context dependence ERROR — {_calculation_error_detail(error)}\n")
         for _, row in result.pair_interpretation_summary.iterrows():
             self.log_text.insert(
                 "end",
@@ -951,8 +1116,10 @@ class MultiPairAnalysisPanel(ttk.Frame):
                 if path.name == "multi_pair_comparative_overview.png"
                 else "Multiaxial change profile"
                 if path.name == "multiaxial_pair_overview.png"
-                else "v0.65 axis-dependence QC"
+                else f"v{__version__} axis-dependence QC"
                 if path.name == "axis_dependence_heatmap.png"
+                else "H/V context dependence — descriptive correlations"
+                if path.name == "context_dependence_heatmap.png"
                 else path.stem
             ): path
             for path in result.figures
@@ -963,8 +1130,7 @@ class MultiPairAnalysisPanel(ttk.Frame):
             self.figure_var.set(labels[0])
             self._show_figure()
         self.open_button.configure(state="normal")
-        passed = int(result.pair_results["status"].eq("PASS").sum())
-        self.status_var.set(f"Multi-Pair complete: {passed}/{len(result.pair_results)} pairs passed. Results: {result.run_dir}")
+        self.status_var.set(_multi_pair_completion_status(result))
 
     def _show_selected_pair_interpretation(self, _event=None) -> None:
         self.interpretation_text.configure(state="normal")

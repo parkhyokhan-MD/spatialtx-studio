@@ -424,7 +424,7 @@ class SpatialTXDesktop(tk.Tk):
             ("Creator", AUTHOR),
             ("Version", f"v{__version__}"),
             ("Build date", BUILD_DATE),
-            ("Edition", "v0.65 development — additive Reliability Layer"),
+            ("Edition", f"v{__version__} development — descriptive H/V context audit"),
         ]
         for row, (label, value) in enumerate(details):
             ttk.Label(card, text=label, font=("Segoe UI Semibold", 9)).grid(row=row, column=0, sticky="nw", pady=4)
@@ -457,6 +457,10 @@ class SpatialTXDesktop(tk.Tk):
                 "Activity/Direction/Co-activation, with count-and-fraction validity gates, score-domain diagnostics, strict "
                 "cross-exclusivity, gene coverage, and axis-dependence QC. Existing result files, single-sample behavior, and "
                 "Single Pair behavior remain unchanged."
+                "\n\nv0.68-dev connects B/A/D with existing unsmoothed, non-centered H/V fields in a "
+                "sample-specific Context dependence audit. Pearson/Spearman coefficients retain source and "
+                "support QC; new context p-values/FDR remain unavailable until a spatial null is calibrated. "
+                "This local development build does not resolve all inherited input-scale or statistical limitations."
             ),
             wraplength=430, justify="left",
         ).pack(anchor="nw", fill="x")

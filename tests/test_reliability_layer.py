@@ -528,7 +528,7 @@ class ReliabilityIntegrationTests(unittest.TestCase):
             metadata = json.loads((result.run_dir / "run_metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 metadata["reliability_layer"]["reliability_schema_version"],
-                "v0.65-reliability-v3-metric-qc",
+                "v0.68-p0-metric-gates-sample-matrix-v1",
             )
             self.assertFalse(metadata["reliability_layer"]["H_V_reinterpreted_as_paired_pole_axes"])
             self.assertEqual(metadata["reliability_layer"]["balance_score_source"], "legacy_signed_cs")

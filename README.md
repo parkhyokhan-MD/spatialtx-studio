@@ -1,6 +1,12 @@
-# SpatialTX Studio Desktop v0.65
+# SpatialTX Studio Desktop v0.68-dev
 
-> Public research release preserving the v0.6-beta baseline. Exploratory research use only.
+> P0 stabilization snapshot — 2026-09-10. Adds metric-specific inference gates, eligibility-aware BH-FDR, and sample-preserving paired-axis matrices. Public version remains v0.68-dev. [Full P0 report and exact regression changes](docs/P0_STABILIZATION_20260910.md). Earlier validation and release sections below describe the preserved pre-P0 baseline.
+
+> Research development source snapshot on main; no new tagged release is created by this update. The v0.65 release and its historical documentation/screenshots are preserved. Exploratory research use only.
+
+v0.68-dev adds a slide-specific **Context dependence** audit connecting existing Balance/Activity/Direction to the observational H/V fields. It reports Pearson/Spearman correlations and explicit support/source QC; new context p-values and FDR remain unavailable until a spatial null is calibrated. See the [v0.68-dev release notes](RELEASE_NOTES_v0_68_dev.md) and [usage, outputs, and known limitations](docs/CONTEXT_DEPENDENCE_V068.md). This addition does not resolve all issues found in the v0.65 review.
+
+Local test build: extract the ZIP to a new folder, then run `run_desktop.bat`. On a machine missing dependencies, run `install_desktop.bat` first (Python 3.11+ and package-download access required). The existing icon and installer are included; no bundled standalone EXE is provided. See the [2026-09-09 verification record](docs/VALIDATION_V068_20260909.md). Do not overwrite the v0.65 folder with this development snapshot.
 
 SpatialTX Studio Desktop is an open-source research workspace for exploratory spatial transcriptomics analysis. It provides a local Python desktop application and command-line workflow for `.h5ad` inputs.
 

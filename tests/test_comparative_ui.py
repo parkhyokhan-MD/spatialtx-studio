@@ -10,6 +10,7 @@ from spatialtx_desktop.app import SpatialTXDesktop
 from spatialtx_desktop.comparative.models import ComparativeRunResult
 from spatialtx_desktop.comparative_ui import ComparativeAnalysisPanel, _sample_display_labels
 from spatialtx_desktop.multi_pair_ui import _reliability_summary_for_display
+from spatialtx_desktop.version import __version__
 
 
 class ComparativeUITests(unittest.TestCase):
@@ -67,7 +68,7 @@ class ComparativeUITests(unittest.TestCase):
             self.assertIn("Main Mapper", labels)
             self.assertIn("Comparative Analysis", labels)
             self.assertIsInstance(app.comparative_analysis_panel, ComparativeAnalysisPanel)
-            self.assertEqual(app.title(), "SpatialTX Studio Desktop v0.65")
+            self.assertEqual(app.title(), f"SpatialTX Studio Desktop v{__version__}")
             self.assertIsNotNone(app._app_icon_photo)
             self.assertIn("png", app.app_icon_status)
             self.assertFalse(app.comparative_analysis_panel.busy)
@@ -81,7 +82,7 @@ class ComparativeUITests(unittest.TestCase):
             self.assertIn("1  Balance change", multi_pair_tabs)
             self.assertIn("2  Spatial organization", multi_pair_tabs)
             self.assertIn("3  Specimen reliability", multi_pair_tabs)
-            self.assertIn("v0.65 Reliability", multi_pair_tabs)
+            self.assertIn(f"v{__version__} Reliability", multi_pair_tabs)
             self.assertIn("Pair interpretation", multi_pair_tabs)
             self.assertIn("Delta = Post - Pre", rules)
             self.assertIn("THREE SEPARATE RESULT LAYERS", rules)
@@ -92,7 +93,7 @@ class ComparativeUITests(unittest.TestCase):
             self.assertIn("Spot-count fold ratio: 1.50 / 2.50", rules)
             self.assertIn("cannot by itself produce Low", rules)
             self.assertIn("do not establish treatment response", rules)
-            self.assertIn("OPTIONAL v0.65 RELIABILITY LAYER", rules)
+            self.assertIn(f"OPTIONAL v{__version__} RELIABILITY LAYER", rules)
             self.assertIn("at least 30 defined", rules)
             self.assertIn("unsupported CI/p/FDR remain N/A", rules)
             self.assertFalse(rules_panel._reliability_config().enabled)

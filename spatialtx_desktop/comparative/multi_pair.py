@@ -20,6 +20,8 @@ from ..reliability.audit import (
     gene_coverage_audit,
 )
 from ..reliability.core import axis_spot_frame, compute_reliability_axes
+from ..reliability.context_dependence import CONTEXT_DEPENDENCE_COLUMNS, compute_context_dependence
+from ..reliability.context_exports import write_context_dependence_sidecars
 from ..reliability.dependence import compute_axis_dependence, direction_dependence_matrix
 from ..reliability.diagnostics import build_score_domain_diagnostic
 from ..reliability.exports import (
@@ -231,6 +233,8 @@ class MultiPairRunResult:
     axis_dependence_matrix: pd.DataFrame = field(default_factory=pd.DataFrame)
     reliability_score_domain_diagnostic: pd.DataFrame = field(default_factory=pd.DataFrame)
     reliability_qc: dict = field(default_factory=dict)
+    context_dependence_long: pd.DataFrame = field(default_factory=pd.DataFrame)
+    context_dependence_qc: dict = field(default_factory=dict)
 
 
 Progress = Callable[[str], None]
@@ -1336,6 +1340,90 @@ def _reliability_programs(config: ComparativeConfig) -> dict[str, dict[str, list
     return programs
 
 
+def _context_source_coverage_status(value, config: ReliabilityConfig) -> str:
+    coverage = _finite(value)
+    if not np.isfinite(coverage):
+        return "unknown_gene_coverage"
+    if coverage < config.gene_coverage_low:
+        return "low_gene_coverage"
+    if coverage < config.gene_coverage_caution:
+        return "partial_gene_coverage"
+    return "available"
+
+
+def _sample_context_dependence(pair, role, axis, fields, metrics, analysis_config, config):
+    """Use aligned, existing non-centered H/V fields from the same sample cache."""
+    contexts, statuses = {}, {}
+    cs_coverages = np.asarray([
+        _finite(metrics.get("C_gene_coverage")),
+        _finite(metrics.get("S_gene_coverage")),
+    ])
+    cs_coverage = float(cs_coverages.min()) if np.isfinite(cs_coverages).all() else np.nan
+    cs_status = _context_source_coverage_status(cs_coverage, config)
+    metadata = {"sample_id": f"{pair.label}:{role}"}
+    for metric in ("B", "A", "D"):
+        metadata[metric] = {
+            "status": cs_status,
+            "score_source": axis.balance_score_source if metric == "B" else axis.activity_score_source,
+            "score_scale": (
+                axis.balance_score_domain if metric == "B" else
+                "dimensionless_direction" if metric == "D" else axis.activity_source_transformations
+            ),
+        }
+    for name, enabled in (("H", analysis_config.enable_h_expr), ("V", analysis_config.enable_v_expr)):
+        if not enabled:
+            continue
+        contexts[name] = fields.get(f"{name}_expr_raw")
+        source_status = str(metrics.get(f"{name}_context_status", "unavailable_context"))
+        audit = metrics.get(f"{name}_context_audit", {})
+        coverage_status = _context_source_coverage_status(audit.get("coverage_fraction"), config)
+        statuses[name] = coverage_status if source_status == "available" else source_status
+        metadata[name] = {
+            "score_source": f"{name}_expr_raw_existing_noncentered_unsmoothed_program",
+            "score_scale": str(metrics.get(f"{name}_raw_normalization_method", "unknown")),
+        }
+    return compute_context_dependence(
+        axis, contexts, config, pair_label=pair.label, sample_role=role,
+        context_statuses=statuses, source_metadata=metadata,
+    )
+
+
+def _context_run_qc(table, errors, config, analysis_config, pair_results):
+    requested = [name for name, enabled in (
+        ("H", analysis_config.enable_h_expr), ("V", analysis_config.enable_v_expr)
+    ) if enabled]
+    if not config.enabled or not config.dependence_qc:
+        status, reason = "disabled", "Reliability Layer or dependence QC is disabled."
+    elif not requested:
+        status, reason = "not_requested", "H/V context axes were not enabled."
+    elif errors:
+        status, reason = "calculation_error", f"{len(errors)} context/reliability calculation error(s); inspect calculation_errors."
+    elif table.empty:
+        status, reason = "unavailable", "No completed sample has a context audit."
+    elif not table["support_eligible"].any():
+        status, reason = "unavailable", "Correlations lack source/common support or have constant/unavailable inputs; see row reasons."
+    elif not table["qc_status"].eq("ok").all() or not pair_results["status"].eq("PASS").all():
+        status, reason = "completed_with_warnings", "Some rows or pairs are unavailable, have insufficient support, or show high dependence."
+    else:
+        status, reason = "completed", "Within-slide context correlations completed for each Pre/Post sample."
+    return {
+        "status": status, "reason": reason, "requested_contexts": requested,
+        "schema_version": "v0.68-context-dependence-v1",
+        "row_count": len(table),
+        "support_eligible_row_count": int(table["support_eligible"].sum()) if len(table) else 0,
+        "calculation_errors": errors,
+        "support_fraction_denominator": "total_spot_count_of_same_slide",
+        "minimum_valid_spots": config.minimum_valid_spots,
+        "minimum_valid_fraction": config.minimum_valid_fraction,
+        "gene_coverage_source": "actual_scorer_and_existing_context_audit",
+        "minimum_source_gene_coverage": config.gene_coverage_caution,
+        "inference_eligible": False, "inference_reason": "spatial_null_not_calibrated",
+        "inference_policy": "Descriptive Pearson/Spearman only; new permutation p and BH-FDR remain NaN.",
+        "source_policy": "Existing signed legacy B; existing nonnegative A/D; existing noncentered unsmoothed H/V.",
+        "spatial_registration": False,
+    }
+
+
 def _coverage_by_pole(table: pd.DataFrame, axis: str) -> dict[str, float]:
     if table.empty:
         return {}
@@ -1387,6 +1475,9 @@ def run_multi_pair_analysis(
     reliability_diagnostic_tables: list[pd.DataFrame] = []
     reliability_axes: set[str] = set()
     reliability_errors: list[dict] = []
+    context_dependence_tables: list[pd.DataFrame] = []
+    context_dependence_errors: list[dict] = []
+    context_dependence_long = pd.DataFrame(columns=CONTEXT_DEPENDENCE_COLUMNS)
     reliability_programs = _reliability_programs(analysis_config)
 
     if reliability_config.enabled:
@@ -1607,19 +1698,39 @@ def run_multi_pair_analysis(
                                 pre_axes,
                                 reliability_config,
                                 sample_id=f"{pair.label}:Pre",
+                                pair_label=pair.label, sample_role="Pre",
                             ),
                             compute_axis_dependence(
                                 post_axes,
                                 reliability_config,
                                 sample_id=f"{pair.label}:Post",
+                                pair_label=pair.label, sample_role="Post",
                             ),
                         ))
+                        for role, axes, fields, metrics in (
+                            ("Pre", pre_axes, pre_fields, pre_metrics),
+                            ("Post", post_axes, post_fields, post_metrics),
+                        ):
+                            try:
+                                context_dependence_tables.append(_sample_context_dependence(
+                                    pair, role, axes["FRAME2.6_CS"], fields, metrics,
+                                    analysis_config, reliability_config,
+                                ))
+                            except Exception as context_exc:
+                                context_dependence_errors.append({
+                                    "pair_label": pair.label, "sample_role": role,
+                                    "stage": "context_dependence", "error": str(context_exc),
+                                })
+                                if progress:
+                                    progress(f"Context dependence failed: {pair.label} {role}: {context_exc}")
                     except Exception as reliability_exc:
                         reliability_errors.append({
                             "pair_label": pair.label,
                             "status": "calculation_error",
                             "error": str(reliability_exc),
                         })
+                        if progress:
+                            progress(f"Reliability calculation failed: {pair.label}: {reliability_exc}")
             except Exception as exc:
                 row["error"] = f"Analysis exception: {exc}"
 
@@ -1832,8 +1943,9 @@ def run_multi_pair_analysis(
             ),
             "metric_defined_fraction_denominator": "valid_input_n",
             "metric_inference_eligibility_rule": (
-                "Direction and CA_fraction require PASS in both Pre and Post: defined_n >= 30 "
-                "and defined_fraction >= 0.80; CAUTION begins at 0.50."
+                "All metrics need independent support PASS in each slide. B/A/CA_strength use "
+                "finite supported count / all spots; D/CA_fraction retain defined/valid-input "
+                "and upstream gates. Thresholds follow ReliabilityConfig."
             ),
             "metric_level_qc_records": reliability_result.metric_qc.to_dict(orient="records"),
         }
@@ -1891,6 +2003,44 @@ def run_multi_pair_analysis(
         dependence_figure = run_dir / "axis_dependence_heatmap.png"
         if dependence_figure.is_file():
             figures.append(dependence_figure)
+    nonempty_context = [table for table in context_dependence_tables if not table.empty]
+    if nonempty_context:
+        context_dependence_long = pd.concat(nonempty_context, ignore_index=True)
+    context_dependence_qc = _context_run_qc(
+        context_dependence_long, [*context_dependence_errors, *reliability_errors],
+        reliability_config, analysis_config, pair_results,
+    )
+    if reliability_config.enabled:
+        try:
+            context_files = write_context_dependence_sidecars(
+                run_dir, context_dependence_long, context_dependence_qc,
+            )
+        except Exception as export_exc:
+            # An optional context plot/export must not discard completed legacy results.
+            context_files = list(getattr(export_exc, "available_files", []))
+            context_dependence_qc = dict(getattr(export_exc, "status", context_dependence_qc))
+            if context_dependence_qc.get("status") != "export_error":
+                context_dependence_qc.update({
+                    "status": "export_error", "reason": str(export_exc),
+                    "calculation_errors": [
+                        *context_dependence_qc.get("calculation_errors", []),
+                        {"stage": "context_dependence_export", "error": str(export_exc)},
+                    ],
+                    "output_files": [path.name for path in context_files],
+                })
+                try:
+                    qc_path = run_dir / "context_dependence_qc.json"
+                    qc_path.write_text(json.dumps(json_safe(context_dependence_qc), indent=2,
+                                                   ensure_ascii=False), encoding="utf-8")
+                    context_files.append(qc_path)
+                except OSError as qc_exc:
+                    context_dependence_qc["calculation_errors"].append({
+                        "stage": "context_dependence_qc_export", "error": str(qc_exc),
+                    })
+            if progress:
+                progress(f"Context dependence export failed; legacy results retained: {export_exc}")
+        reliability_result.files.extend(context_files)
+        figures.extend(path for path in context_files if path.suffix == ".png")
     _write_csv(run_dir / "pair_results.csv", pair_results)
     _write_csv(run_dir / "balance_changes.csv", balance_changes)
     _write_csv(run_dir / "spatial_organization_changes.csv", spatial_organization_changes)
@@ -2006,6 +2156,10 @@ def run_multi_pair_analysis(
         "treatment_effect_claim_allowed": False,
     }
     if reliability_config.enabled:
+        from .runner import _environment_summary
+
+        metadata["environment"] = _environment_summary()
+        metadata["context_dependence"] = context_dependence_qc
         metadata["reliability_layer"] = {
             "reliability_schema_version": RELIABILITY_SCHEMA_VERSION,
             "configuration": reliability_config.to_dict(),
@@ -2034,8 +2188,9 @@ def run_multi_pair_analysis(
             "undefined_policy": "NaN retained; no replacement with zero, normal, or negative state",
             "metric_defined_fraction_denominator": "valid_input_n",
             "metric_inference_eligibility_rule": (
-                "Direction/CA_fraction require PASS in Pre and Post; each defined_n >= 30 and "
-                "defined_fraction >= 0.80. Ineligible bootstrap CI, p, and FDR remain NaN."
+                "All metrics require independent support PASS in Pre and Post under ReliabilityConfig; "
+                "Direction/CA_fraction retain existing defined and upstream gates. "
+                "Ineligible bootstrap CI, p, and FDR remain NaN."
             ),
             "classification_mode": (
                 "classified" if reliability_config.classification_enabled else "continuous"
@@ -2092,6 +2247,13 @@ def run_multi_pair_analysis(
         f"Site-shift warnings {int(multiaxial_pair_summary['site_comparability'].eq('different_site').sum())}.\n"
         f"The three layers and H/V context axes are not combined into a single response score. {MULTI_PAIR_NOTICE}"
     )
+    if reliability_config.enabled:
+        summary_text += (
+            f"\nReliability: {reliability_result.qc.get('status', 'unavailable')}; "
+            f"{len(reliability_errors)} calculation error(s)."
+            f"\nContext dependence: {context_dependence_qc['status']} — {context_dependence_qc['reason']}"
+            "\nNew context audit reports descriptive correlations; p/FDR unavailable until a spatial null is calibrated."
+        )
     return MultiPairRunResult(
         run_dir=run_dir,
         pair_results=pair_results,
@@ -2119,4 +2281,6 @@ def run_multi_pair_analysis(
         axis_dependence_matrix=reliability_result.axis_dependence_matrix,
         reliability_score_domain_diagnostic=reliability_result.score_domain_diagnostic,
         reliability_qc=reliability_result.qc,
+        context_dependence_long=context_dependence_long,
+        context_dependence_qc=context_dependence_qc,
     )
