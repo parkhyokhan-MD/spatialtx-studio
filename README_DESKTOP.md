@@ -1,4 +1,6 @@
-# SpatialTX Studio Desktop v0.65
+# SpatialTX Studio Desktop v0.7.0-beta
+
+For this research beta candidate use [START_HERE_V070_BETA.md](START_HERE_V070_BETA.md). The sections below preserve historical v0.65/v0.6 documentation and screenshots, not screenshots of the new diagnostic tab.
 
 > Development build preserving the public v0.6-beta baseline. Exploratory research use only.
 

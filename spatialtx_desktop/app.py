@@ -12,7 +12,8 @@ from . import APP_NAME, AUTHOR, BUILD_DATE, __version__
 from .advanced_analysis_ui import AdvancedAnalysisPanel
 from .advanced_ui import AdvancedToolsPanel
 from .comparative_ui import ComparativeAnalysisPanel
-from .gene_program_validation import validate_gene_programs
+from .gene_program_validation import normalize_gene_list, validate_gene_programs
+from .input_contract import INPUT_SCALES, validate_input_options
 from .importers.import_panel import ImportConvertPanel
 from .workflow import (
     DEFAULT_C_GENES,
@@ -20,6 +21,7 @@ from .workflow import (
     ScoringOptions,
     SPATIAL_QC_MESSAGE,
     export_result,
+    load_scoring_parameters,
     optimize_genes,
     optimize_genes_multiseed,
     run_batch,
@@ -64,6 +66,7 @@ class SpatialTXDesktop(tk.Tk):
         self.last_run: Path | None = None
         self.last_summary = None
         self.pending_genes: dict[str, list[str] | None] = {"C": None, "S": None}
+        self.pending_opposite: dict[str, frozenset[str] | None] = {"C": None, "S": None}
         self.advanced_qubo_pool: list[str] | None = None
         self.map_photo = None
         self.map_paths: list[Path] = []
@@ -212,6 +215,7 @@ class SpatialTXDesktop(tk.Tk):
         self.gaussian_sigma = tk.StringVar(value="0")
         self.perturbation_check = tk.BooleanVar(value=False)
         self.parameter_log_export = tk.BooleanVar(value=True)
+        self.loaded_scoring_options = ScoringOptions()
         robust_grid = ttk.Frame(robust_box)
         robust_grid.pack(fill="x")
         ttk.Label(robust_grid, text="Smoothing").grid(row=0, column=0, sticky="w")
@@ -248,6 +252,40 @@ class SpatialTXDesktop(tk.Tk):
             text="Export parameter log",
             variable=self.parameter_log_export,
         ).pack(side="left", padx=(12, 0))
+        ttk.Button(robust_box, text="Load Main Mapper parameter log...",
+                   command=self._load_main_parameters).pack(anchor="w", pady=(5, 0))
+        input_section = ttk.Frame(settings)
+        input_section.pack(fill="x", pady=(6, 0))
+        ttk.Label(input_section, text="0.69 internal — Main Mapper input options", foreground="#64748b").pack(anchor="w")
+        self.input_options_visible = tk.BooleanVar(value=False)
+        ttk.Checkbutton(input_section, text="Advanced input settings (Main Mapper)",
+                        variable=self.input_options_visible, command=self._toggle_input_options).pack(anchor="w")
+        self.input_summary = ttk.Label(input_section, wraplength=650)
+        self.input_summary.pack(anchor="w")
+        input_box = ttk.LabelFrame(input_section, text="Input matrix and scale", padding=6)
+        self.input_options_frame = input_box
+        self.input_source = tk.StringVar(value="X")
+        self.input_layer = tk.StringVar(value="")
+        self.input_scale = tk.StringVar(value="legacy_auto")
+        for variable in (self.input_source, self.input_layer, self.input_scale):
+            variable.trace_add("write", self._update_input_summary)
+        self._update_input_summary()
+        ttk.Label(input_box, text="Source").grid(row=0, column=0, sticky="w")
+        self.input_source_widget = ttk.Combobox(input_box, textvariable=self.input_source,
+            values=("X", "layer"), state="readonly", width=8)
+        self.input_source_widget.grid(row=1, column=0, sticky="w")
+        ttk.Label(input_box, text="Exact layer name").grid(row=0, column=1, sticky="w")
+        self.input_layer_widget = ttk.Combobox(input_box, textvariable=self.input_layer, width=18)
+        self.input_layer_widget.grid(row=1, column=1, padx=6)
+        ttk.Label(input_box, text="Declared scale").grid(row=0, column=2, sticky="w")
+        self.input_scale_widget = ttk.Combobox(input_box, textvariable=self.input_scale,
+            values=tuple(sorted(INPUT_SCALES)), state="readonly", width=15)
+        self.input_scale_widget.grid(row=1, column=2)
+        ttk.Button(input_box, text="Find shared layers", command=self._refresh_input_layers).grid(row=1, column=3, padx=6)
+        ttk.Label(input_box, text="legacy_auto: legacy heuristic | raw_counts: log1p once | log1p / processed: unchanged.\n"
+            "Main Mapper only in this test build. Explicit input is blocked for comparative, QUBO and Advanced Analysis.\n"
+            "Layer must exist in every selected sample; no fallback to X. Scale is a declaration, not automatic verification.",
+            foreground="#92400e", wraplength=650).grid(row=2, column=0, columnspan=3, sticky="w")
         ttk.Label(
             robust_box,
             text=(
@@ -301,7 +339,7 @@ class SpatialTXDesktop(tk.Tk):
         self.comparative_analysis_panel.pack(fill="both", expand=True)
         self.advanced_analysis_panel = AdvancedAnalysisPanel(
             advanced_analysis_tab,
-            get_samples=self._selected,
+            get_samples=self._legacy_analysis_samples,
             get_genes=self._genes,
             get_quantiles=self._quantiles,
             get_output=lambda: self.output_var.get(),
@@ -424,7 +462,7 @@ class SpatialTXDesktop(tk.Tk):
             ("Creator", AUTHOR),
             ("Version", f"v{__version__}"),
             ("Build date", BUILD_DATE),
-            ("Edition", f"v{__version__} development — descriptive H/V context audit"),
+            ("Edition", f"v{__version__} — internal scope-frozen build"),
         ]
         for row, (label, value) in enumerate(details):
             ttk.Label(card, text=label, font=("Segoe UI Semibold", 9)).grid(row=row, column=0, sticky="nw", pady=4)
@@ -436,6 +474,9 @@ class SpatialTXDesktop(tk.Tk):
         ttk.Label(
             description,
             text=(
+                "0.69 internal: collapsed advanced input settings, visible custom-input status, and Main Mapper parameter replay. "
+                "Explicit input source/scale is Main Mapper-only in the GUI; unsupported analysis paths are guarded. "
+                "This is not a public or clinically validated release.\n\n"
                 f"SpatialTX Studio Desktop v{__version__} preserves the original Transition Mapper and adds quantitative Cx/Sx analyses. "
                 "It scores immune-side C(x) and stromal-side S(x) gene programs, constructs the balance field "
                 "R(x)=C(x)-S(x), estimates its local spatial gradient G(x), and generates exploratory interface and diffuse-transition "
@@ -707,6 +748,49 @@ class SpatialTXDesktop(tk.Tk):
     def _selected(self) -> list[Path]:
         return [self.files[int(item)] for item in self.sample_tree.selection()]
 
+    def _legacy_analysis_samples(self) -> list[Path]:
+        options = self._scoring_options()
+        if options.input_layer is not None or options.input_scale != "legacy_auto":
+            raise ValueError("This analysis is not connected to explicit input settings yet. Use X + legacy_auto, or run Main Mapper.")
+        return self._selected()
+
+    def _toggle_input_options(self) -> None:
+        if self.input_options_visible.get():
+            self.input_options_frame.pack(fill="x", pady=(4, 0))
+        else:
+            self.input_options_frame.pack_forget()
+
+    def _update_input_summary(self, *_args) -> None:
+        source = self.input_source.get()
+        scale = self.input_scale.get()
+        if source == "X" and scale == "legacy_auto":
+            text = "Default input: X / legacy_auto (heuristic)"
+            color = "#64748b"
+        else:
+            matrix = "X" if source == "X" else f"layer: {self.input_layer.get() or '[name required]'}"
+            text = f"Custom input active: {matrix} / {scale} — Main Mapper only"
+            color = "#92400e"
+        self.input_summary.configure(text=text, foreground=color)
+
+    def _refresh_input_layers(self) -> None:
+        if self.busy:
+            return
+        try:
+            import h5py
+            selected = self._selected()
+            if not selected:
+                raise ValueError("Select samples on the left first.")
+            common = None
+            for path in selected:
+                with h5py.File(path, "r") as handle:
+                    names = set(handle["layers"].keys()) if "layers" in handle else set()
+                common = names if common is None else common & names
+            self.input_layer_widget.configure(values=tuple(sorted(common)))
+            if not common:
+                messagebox.showinfo("Input layers", "No shared layers found. X remains available; no settings were changed.", parent=self)
+        except Exception as exc:
+            messagebox.showwarning("Cannot inspect layers", str(exc), parent=self)
+
     def _genes(self) -> tuple[list[str], list[str]]:
         try:
             validation = validate_gene_programs(
@@ -741,7 +825,39 @@ class SpatialTXDesktop(tk.Tk):
             raise ValueError("C, S and G quantiles must be between 0 and 1.")
         return values
 
+    def _load_main_parameters(self) -> None:
+        if self.busy:
+            messagebox.showinfo("SpatialTX is busy", "Wait for the current job to finish.", parent=self)
+            return
+        path = filedialog.askopenfilename(parent=self, title="Load Main Mapper parameter log",
+                                          filetypes=[("Parameter JSON", "*.json")])
+        if not path:
+            return
+        try:
+            preset = load_scoring_parameters(path)
+        except Exception as exc:
+            messagebox.showwarning("Cannot load parameters", str(exc), parent=self)
+            return
+        options = preset["options"]
+        for widget, key in ((self.c_text, "c_genes"), (self.s_text, "s_genes")):
+            widget.delete("1.0", "end")
+            widget.insert("1.0", ", ".join(preset[key]))
+        for variable, key in ((self.cq, "c_q"), (self.sq, "s_q"), (self.gq, "g_q")):
+            variable.set(str(preset[key]))
+        for name in ("smoothing_mode", "normalization_mode", "smoothing_k", "gaussian_sigma",
+                     "perturbation_check", "parameter_log_export"):
+            getattr(self, name).set(getattr(options, name))
+        self.loaded_scoring_options = options
+        self.input_source.set("X" if options.input_layer is None else "layer")
+        self.input_layer.set(options.input_layer or "")
+        self.input_scale.set(options.input_scale)
+        self._invalidate_stale_qubo_candidates()
+        self._write_log(f"Loaded Main Mapper settings from {path}. Input/output paths and QUBO/context settings were not restored; no analysis was run.")
+
     def _scoring_options(self) -> ScoringOptions:
+        layer = self.input_layer.get() if self.input_source.get() == "layer" else None
+        scale = self.input_scale.get()
+        validate_input_options(layer, scale)
         sigma = float(self.gaussian_sigma.get().strip() or "0")
         if sigma < 0:
             raise ValueError("Gaussian sigma must be zero or positive.")
@@ -755,6 +871,12 @@ class SpatialTXDesktop(tk.Tk):
             normalization_mode=self.normalization_mode.get(),
             perturbation_check=bool(self.perturbation_check.get()),
             parameter_log_export=bool(self.parameter_log_export.get()),
+            c_q_list=self.loaded_scoring_options.c_q_list,
+            s_q_list=self.loaded_scoring_options.s_q_list,
+            g_q_list=self.loaded_scoring_options.g_q_list,
+            dense_warning_gb=self.loaded_scoring_options.dense_warning_gb,
+            input_layer=layer,
+            input_scale=scale,
         )
 
     def _background(self, function) -> None:
@@ -801,7 +923,7 @@ class SpatialTXDesktop(tk.Tk):
         if self.busy:
             messagebox.showinfo("SpatialTX is busy", "Wait for the current job to finish.", parent=self); return
         try:
-            selected, (c, s) = self._selected(), self._genes()
+            selected, (c, s) = self._legacy_analysis_samples(), self._genes()
             if len(selected) != 1:
                 raise ValueError("Select exactly one sample for gene optimization.")
             k, pool, iterations, seed = self.k_var.get(), self.pool_var.get(), self.iter_var.get(), self.seed_var.get()
@@ -816,6 +938,7 @@ class SpatialTXDesktop(tk.Tk):
         except Exception as exc:
             messagebox.showwarning("Cannot optimize", str(exc), parent=self); return
         mode = f"multi-seed stability ({seed_count} seeds)" if multi_seed else "single-seed"
+        opposite_snapshot = frozenset(s if side == "C" else c)
         self._write_log(f"Optimizing {side}-side genes for {selected[0].name}: {mode}…")
 
         def work():
@@ -833,19 +956,51 @@ class SpatialTXDesktop(tk.Tk):
                     saved = save_multiseed_optimizer_results(
                         root, selected[0].stem, side, runs, frequency, overlap, details, summary
                     )
-                    self.messages.put(("optimizer_multiseed_done", (side, genes, summary, saved)))
+                    self.messages.put(("optimizer_multiseed_done", (side, genes, summary, saved, opposite_snapshot)))
                 else:
                     genes, detail, summary = optimize_genes(
                         selected[0], side, c, s, k, pool, iterations,
                         candidate_genes=self.advanced_qubo_pool, seed=seed,
                     )
                     saved = save_optimizer_results(root, selected[0].stem, side, detail, summary)
-                    self.messages.put(("optimizer_done", (side, genes, summary, saved)))
+                    self.messages.put(("optimizer_done", (side, genes, summary, saved, opposite_snapshot)))
             except Exception as exc:
                 self.messages.put(("error", ("Optimizer failed", exc)))
         self._background(work)
 
+    def _invalidate_stale_qubo_candidates(self) -> set[str]:
+        """Never apply a result against a different opposite-side program."""
+        invalidated = set()
+        for side, widget in (("C", self.s_text), ("S", self.c_text)):
+            if not self.pending_genes.get(side):
+                continue
+            current = frozenset(normalize_gene_list(widget.get("1.0", "end")))
+            if self.pending_opposite.get(side) == current:
+                continue
+            self.pending_genes[side] = None
+            self.pending_opposite[side] = None
+            button = self.apply_c_button if side == "C" else self.apply_s_button
+            status = self.qubo_c_status if side == "C" else self.qubo_s_status
+            button.configure(state="disabled")
+            opposite = "S" if side == "C" else "C"
+            message = (f"{opposite}-side genes changed. Previous {side} candidate is outdated; "
+                       f"rerun the {side}-side optimizer before applying. "
+                       "Optimizing only one side is supported.")
+            status.configure(text=message)
+            self._write_log(message)
+            invalidated.add(side)
+        return invalidated
+
     def _apply_optimized_side(self, side: str) -> None:
+        if side in self._invalidate_stale_qubo_candidates():
+            messagebox.showwarning(
+                "QUBO candidate needs rerun",
+                f"The opposite-side genes changed since this candidate was calculated.\n"
+                f"Rerun the {side}-side optimizer, then apply its new result.\n"
+                "You may keep the opposite side fixed; optimizing both sides is not required.",
+                parent=self,
+            )
+            return
         genes = self.pending_genes.get(side)
         if not genes:
             messagebox.showinfo("QUBO optimizer", f"Run the {side}-side optimizer first.", parent=self); return
@@ -865,6 +1020,7 @@ class SpatialTXDesktop(tk.Tk):
         status = self.qubo_c_status if side == "C" else self.qubo_s_status
         status.configure(text=f"Applied to the {side} gene box. Maps have not been recomputed yet.")
         self._write_log(f"Applied optimized {side}-side program only: {', '.join(genes)}")
+        self._invalidate_stale_qubo_candidates()
 
     def _restore_fixed_side(self, side: str) -> None:
         genes = DEFAULT_C_GENES if side == "C" else DEFAULT_S_GENES
@@ -872,6 +1028,7 @@ class SpatialTXDesktop(tk.Tk):
         target.delete("1.0", "end")
         target.insert("1.0", ", ".join(genes))
         self.pending_genes[side] = None
+        self.pending_opposite[side] = None
         text_widget = self.qubo_c_text if side == "C" else self.qubo_s_text
         apply_button = self.apply_c_button if side == "C" else self.apply_s_button
         status = self.qubo_c_status if side == "C" else self.qubo_s_status
@@ -882,6 +1039,7 @@ class SpatialTXDesktop(tk.Tk):
         apply_button.configure(state="disabled")
         status.configure(text=f"Fixed {side} program restored. Recompute maps when ready.")
         self._write_log(f"Restored fixed {side}-side gene program: {', '.join(genes)}")
+        self._invalidate_stale_qubo_candidates()
 
     def _restore_both_fixed(self) -> None:
         self._restore_fixed_side("C")
@@ -1077,8 +1235,9 @@ class SpatialTXDesktop(tk.Tk):
                     self.right_tabs.select(self.interpretation_tab)
                     messagebox.showinfo("SpatialTX complete", f"Results saved to:\n{self.last_run}", parent=self)
                 elif kind == "optimizer_done":
-                    side, genes, summary, saved = payload
+                    side, genes, summary, saved, opposite_snapshot = payload
                     self.pending_genes[side] = genes
+                    self.pending_opposite[side] = opposite_snapshot
                     text_widget = self.qubo_c_text if side == "C" else self.qubo_s_text
                     apply_button = self.apply_c_button if side == "C" else self.apply_s_button
                     status = self.qubo_c_status if side == "C" else self.qubo_s_status
@@ -1091,8 +1250,9 @@ class SpatialTXDesktop(tk.Tk):
                     self._write_log(f"Optimizer selected {len(genes)} {side}-side genes. Details: {saved}")
                     self.progress.stop(); self.busy = False; self._set_controls(True)
                 elif kind == "optimizer_multiseed_done":
-                    side, genes, summary, saved = payload
+                    side, genes, summary, saved, opposite_snapshot = payload
                     self.pending_genes[side] = genes
+                    self.pending_opposite[side] = opposite_snapshot
                     text_widget = self.qubo_c_text if side == "C" else self.qubo_s_text
                     apply_button = self.apply_c_button if side == "C" else self.apply_s_button
                     status = self.qubo_c_status if side == "C" else self.qubo_s_status
@@ -1124,6 +1284,7 @@ class SpatialTXDesktop(tk.Tk):
                     messagebox.showerror(title, str(exc), parent=self)
         except queue.Empty:
             pass
+        self._invalidate_stale_qubo_candidates()
         self.after(100, self._poll_messages)
 
     def _write_log(self, message: str) -> None:

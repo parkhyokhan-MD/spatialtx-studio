@@ -216,6 +216,7 @@ def analyze_sample(
     config: ComparativeConfig,
     cache_dir: Path,
 ) -> tuple[dict, dict[str, np.ndarray], str]:
+    config.validate_input_contract()
     input_hash = file_sha256(record.file_path)
     key = cache_key(record, config, input_hash)
     if config.use_cache:

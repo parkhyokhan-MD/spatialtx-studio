@@ -418,6 +418,9 @@ def build_pair_summary(
             "defined_fraction >= minimum_valid_fraction"
         ),
     }
+    from .detection import program_detection
+    for role, sample in (("pre", pre), ("post", post)):
+        row.update({f"{role}_{key}": value for key, value in program_detection(sample).items()})
     row["pre_score_validity"] = pre_validity
     row["post_score_validity"] = post_validity
     row["pair_score_validity"] = pair_validity

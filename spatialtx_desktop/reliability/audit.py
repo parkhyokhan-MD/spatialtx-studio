@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
 import pandas as pd
 
 from .models import ReliabilityConfig
+from ..gene_resolution import (
+    ENSEMBL_VERSION_PATTERN, _base_canonical, canonical_alias_map,
+    canonicalize_gene, resolve_genes,
+)
+from ..gene_program_validation import normalize_gene_list
 
 
-ENSEMBL_VERSION_PATTERN = re.compile(r"^(ENS[A-Z]*G\d+)\.\d+$", re.IGNORECASE)
 AUDIT_COLUMNS = [
     "canonical_gene",
     "original_entries",
@@ -27,30 +30,6 @@ class CrossExclusivityError(ValueError):
     def __init__(self, message: str, audit: pd.DataFrame) -> None:
         super().__init__(message)
         self.audit = audit
-
-
-def _base_canonical(value: str) -> str:
-    normalized = str(value).strip().upper()
-    match = ENSEMBL_VERSION_PATTERN.match(normalized)
-    return match.group(1).upper() if match else normalized
-
-
-def canonical_alias_map(aliases: Mapping[str, str] | None) -> dict[str, str]:
-    return {
-        _base_canonical(source): _base_canonical(target)
-        for source, target in dict(aliases or {}).items()
-        if _base_canonical(source) and _base_canonical(target)
-    }
-
-
-def canonicalize_gene(value: str, aliases: Mapping[str, str] | None = None) -> str:
-    gene = _base_canonical(value)
-    alias_lookup = canonical_alias_map(aliases)
-    visited: set[str] = set()
-    while gene in alias_lookup and gene not in visited:
-        visited.add(gene)
-        gene = alias_lookup[gene]
-    return gene
 
 
 def normalization_rule(config: ReliabilityConfig) -> str:
@@ -143,6 +122,7 @@ def gene_coverage_audit(
 ) -> pd.DataFrame:
     cfg = ReliabilityConfig.from_value(config)
     cfg.validate()
+    available_genes = list(available_genes)
     available = {
         canonicalize_gene(gene, cfg.canonical_aliases)
         for gene in available_genes
@@ -151,6 +131,12 @@ def gene_coverage_audit(
     rows: list[dict] = []
     for axis, poles in programs.items():
         for pole, entries in poles.items():
+            entries = list(entries)
+            actual = resolve_genes(available_genes, normalize_gene_list(entries))
+            canonical = resolve_genes(available_genes, normalize_gene_list(entries),
+                                      mode="canonical_audit", aliases=cfg.canonical_aliases)
+            matching_differs = any(a["matching_indices"] != b["matching_indices"]
+                                   for a, b in zip(actual, canonical))
             requested: list[str] = []
             for entry in entries:
                 canonical = canonicalize_gene(entry, cfg.canonical_aliases)
@@ -181,5 +167,11 @@ def gene_coverage_audit(
                 "coverage_status": status,
                 "score_validity": validity,
                 "normalization_rule": normalization_rule(cfg),
+                "scorer_matching_rule": "legacy_uppercase_first_occurrence",
+                "scorer_n_genes_present": sum(r["selected_index"] is not None for r in actual),
+                "scorer_missing_genes": ";".join(r["requested_gene"] for r in actual if r["selected_index"] is None),
+                "scorer_selected_indices": json.dumps([r["selected_index"] for r in actual]),
+                "scorer_ambiguous_genes": ";".join(r["requested_gene"] for r in actual if len(r["matching_indices"]) > 1),
+                "matching_consistency": "MISMATCH" if matching_differs else "MATCH",
             })
     return pd.DataFrame(rows)

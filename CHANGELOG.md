@@ -2,6 +2,21 @@
 
 All notable public and development changes to SpatialTX Studio Desktop are recorded here.
 
+## v0.7.0-beta — 2026-10-30 (unpublished research candidate)
+
+- Adds Pre/Post program-zero diagnostics and selected-row guidance in the optional Reliability layer.
+- Adds source-labelled zero counts/fractions to reliability pair-summary exports; legacy metrics and thresholds are unchanged.
+- Documents unknown values, count-loss interpretation limits and background dependence; no new clinical or stability score.
+- Python source ZIP includes installer and launcher; see START_HERE_V070_BETA.md.
+
+## v0.69-internal — 2026-10-14 (internal scope freeze)
+
+- Main Mapper input options are collapsed by default; custom source/scale remains visible and replays from parameter logs.
+- Preserves QUBO stale-candidate protection, input/gene audit improvements, and guards for unsupported explicit-input GUI paths.
+- No new score or clinical interpretation. Result-page redesign and all-path input integration remain deferred.
+- Real six-pair reruns against preserved September stage1: 27/27 top-level CSVs byte-identical; Balance golden regression PASS.
+- See `docs/V069_CLOSURE_20261014.md` and `START_HERE_V069_INTERNAL.md`. No GitHub publication.
+
 ## v0.68-dev P0 — 2026-09-10 (internal stabilization)
 
 - Gated every Reliability pair/legacy-compatibility/axis inference path with independent metric support and finite-eligible-only BH correction; unsupported CI/p/FDR stay missing.

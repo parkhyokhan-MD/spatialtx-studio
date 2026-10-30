@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
+from .gene_resolution import resolve_genes
+from .input_contract import resolve_input, validate_input_options
 from .gene_program_validation import (
     normalize_gene_list,
     validate_gene_programs,
@@ -63,6 +65,8 @@ class ScoringOptions:
     g_q_list: tuple[float, ...] = tuple(G_Q_LIST)
     parameter_log_export: bool = True
     dense_warning_gb: float = MEMORY_DENSE_WARNING_BYTES / (1024 ** 3)
+    input_layer: str | None = None
+    input_scale: str = "legacy_auto"
 
 
 def _coerce_options(options: ScoringOptions | dict | None = None) -> ScoringOptions:
@@ -75,6 +79,7 @@ def _coerce_options(options: ScoringOptions | dict | None = None) -> ScoringOpti
         value = ScoringOptions(**{key: item for key, item in options.items() if key in allowed})
     else:
         raise TypeError("Scoring options must be a ScoringOptions object, dict, or None.")
+    validate_input_options(value.input_layer, value.input_scale)
     if value.smoothing_mode not in SMOOTHING_MODES:
         raise ValueError(f"Unsupported smoothing mode: {value.smoothing_mode}")
     if value.normalization_mode not in NORMALIZATION_MODES:
@@ -223,20 +228,12 @@ def _zscore_columns(matrix: np.ndarray) -> np.ndarray:
 
 
 def _gene_indices(adata, requested: list[str]) -> tuple[list[int], list[str], list[str]]:
-    lookup: dict[str, tuple[int, str]] = {}
-    for i, gene in enumerate(adata.var_names):
-        lookup.setdefault(str(gene).upper(), (i, str(gene)))
-    indices: list[int] = []
-    present: list[str] = []
-    missing: list[str] = []
-    for gene in requested:
-        hit = lookup.get(gene.upper())
-        if hit is None:
-            missing.append(gene)
-        else:
-            indices.append(hit[0])
-            present.append(hit[1])
-    return indices, present, missing
+    rows = resolve_genes(adata.var_names, requested)
+    return (
+        [row["selected_index"] for row in rows if row["selected_index"] is not None],
+        [row["selected_feature"] for row in rows if row["selected_index"] is not None],
+        [row["requested_gene"] for row in rows if row["selected_index"] is None],
+    )
 
 
 def _extract_coords(adata) -> tuple[np.ndarray | None, str, str, str]:
@@ -665,10 +662,11 @@ def score_adata(
         raise ValueError(f"Insufficient C/S genes: C present={len(c_idx)}, S present={len(s_idx)}")
     all_idx = c_idx + s_idx
     # Memory-safety rule: never densify the full AnnData.X. Only selected C/S columns are extracted.
-    expression = _dense(adata.X[:, all_idx])
+    input_matrix, count_like, input_provenance = resolve_input(
+        adata, layer=options.input_layer, scale=options.input_scale)
+    expression = _dense(input_matrix[:, all_idx])
     if not np.isfinite(expression).any():
         raise ValueError("Selected C/S genes contain no finite expression values.")
-    count_like = _is_count_like(adata.X)
     if count_like:
         expression = np.log1p(expression)
     # Preserve a separate pre-centering program abundance for the optional
@@ -839,6 +837,15 @@ def score_adata(
         "options": _options_to_json(options),
         "gene_program_validation": gene_validation.to_provenance(),
     }
+    if options.input_layer is not None or options.input_scale != "legacy_auto":
+        metrics["input_contract_json"] = json.dumps(input_provenance, sort_keys=True)
+        if options.input_scale != "legacy_auto":
+            metrics["expression_transform"] = "log1p_explicit_raw_counts" if count_like else "explicit_as_stored"
+            metrics["activity_score_source"] = "selected_gene_program_mean_" + metrics["expression_transform"]
+        for key in ("activity_source_transformations", "balance_source_transformations"):
+            if key in metrics:
+                metrics[key] = metrics[key].replace("AnnData.X", input_provenance["matrix_source"]).replace(
+                    "log1p_count_like", "log1p_explicit_raw_counts" if options.input_scale == "raw_counts" else "log1p_count_like")
     return metrics, fields
 
 
@@ -971,6 +978,20 @@ def write_parameter_log(
     payload = {
         "application": "SpatialTX Studio Desktop",
         "software_version": __version__,
+        "parameter_schema": "v0.69-preparation-main-scoring-v1",
+        "scoring_options": _options_to_json(options),
+        "input_contract": {
+            "matrix_source": "AnnData.X" if options.input_layer is None else f"AnnData.layers[{options.input_layer!r}]",
+            "scale_policy": "legacy_auto_nonnegative_max_gt_20" if options.input_scale == "legacy_auto" else "explicit",
+            "declared_scale": "unspecified" if options.input_scale == "legacy_auto" else options.input_scale,
+            "applied_transform": (metrics or {}).get("expression_transform", "unknown"),
+            "scale_warning": "Heuristic only; this does not establish whether X contains counts or log-transformed data.",
+            "gene_matching": "legacy_uppercase_first_occurrence",
+            "C_features_used": (metrics or {}).get("C_genes_present", ""),
+            "S_features_used": (metrics or {}).get("S_genes_present", ""),
+            "C_features_missing": (metrics or {}).get("C_genes_missing", ""),
+            "S_features_missing": (metrics or {}).get("S_genes_missing", ""),
+        },
         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
         "input_file_path": str(Path(input_file).expanduser().resolve()),
         "output_folder": str(Path(output_folder).expanduser().resolve()),
@@ -1024,6 +1045,38 @@ def write_parameter_log(
     }
     output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return output
+
+
+def load_scoring_parameters(path: str | Path) -> dict:
+    """Read a main-scoring preset without running analysis or restoring file paths.
+
+    This is not a full-session or QUBO seed preset. Reject unsupported contracts
+    instead of silently applying future layer/scale settings to legacy X scoring.
+    """
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if payload.get("parameter_schema") != "v0.69-preparation-main-scoring-v1":
+        raise ValueError("Unsupported parameter schema; use a newly exported main-scoring parameter log.")
+    contract = payload.get("input_contract", {})
+    if contract.get("gene_matching") != "legacy_uppercase_first_occurrence":
+        raise ValueError("Unsupported input contract; refusing implicit scale/layer/matching changes.")
+    values = payload["scoring_options"]
+    if set(values) - set(ScoringOptions.__dataclass_fields__):
+        raise ValueError("Unknown scoring option in parameter log.")
+    options = _coerce_options(values)
+    expected_source = "AnnData.X" if options.input_layer is None else f"AnnData.layers[{options.input_layer!r}]"
+    expected_policy = "legacy_auto_nonnegative_max_gt_20" if options.input_scale == "legacy_auto" else "explicit"
+    expected_scale = "unspecified" if options.input_scale == "legacy_auto" else options.input_scale
+    if (contract.get("matrix_source") != expected_source
+            or contract.get("scale_policy") != expected_policy
+            or contract.get("declared_scale", "unspecified") != expected_scale):
+        raise ValueError("Inconsistent input contract and scoring options in parameter log.")
+    genes = validate_gene_programs(payload["C_gene_list"], payload["S_gene_list"], mode="custom")
+    thresholds = payload["thresholds"]
+    if any(not 0 < float(thresholds[key]) < 1 for key in ("C_q", "S_q", "G_q")):
+        raise ValueError("Preset quantiles must be between zero and one.")
+    return {"c_genes": genes.normalized_c_genes, "s_genes": genes.normalized_s_genes,
+            "c_q": float(thresholds["C_q"]), "s_q": float(thresholds["S_q"]),
+            "g_q": float(thresholds["G_q"]), "options": options}
 
 
 def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_genes: list[str],
@@ -1188,7 +1241,8 @@ def _technical(gene: str) -> bool:
 
 def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: list[str], k: int = 8,
                    pool_size: int = 40, iterations: int = 300,
-                   candidate_genes: list[str] | None = None, seed: int = 20260624) -> tuple[list[str], pd.DataFrame, dict]:
+                   candidate_genes: list[str] | None = None, seed: int = 20260624,
+                   options: ScoringOptions | dict | None = None) -> tuple[list[str], pd.DataFrame, dict]:
     side = side.upper()
     if side not in {"C", "S"}:
         raise ValueError("Optimizer side must be C or S.")
@@ -1197,10 +1251,12 @@ def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: lis
     input_validation = validate_gene_programs(c_genes, s_genes, mode="qubo")
     c_genes = input_validation.normalized_c_genes
     s_genes = input_validation.normalized_s_genes
-    baseline, fields = score_h5ad(path, c_genes, s_genes, gene_program_mode="qubo")
+    options = _coerce_options(options)
+    baseline, fields = score_h5ad(path, c_genes, s_genes, gene_program_mode="qubo", options=options)
     if not fields.get("spatial_available", False):
         raise ValueError(SPATIAL_QC_MESSAGE + " Spatially informed QUBO optimization is unavailable.")
     adata = _read_h5ad(path)
+    input_matrix, apply_log, input_provenance = resolve_input(adata, layer=options.input_layer, scale=options.input_scale)
     genes = [str(g) for g in adata.var_names]
     lookup: dict[str, str] = {}
     for gene in genes:
@@ -1231,7 +1287,7 @@ def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: lis
             candidate_keys.add(key)
     # Add high-variance genes only when marker coverage leaves room in the bounded pool.
     if not candidate_genes and len(candidates) < pool_size:
-        X = adata.X
+        X = input_matrix
         if hasattr(X, "multiply"):
             mean = np.asarray(X.mean(axis=0)).ravel()
             variance = np.asarray(X.multiply(X).mean(axis=0)).ravel() - mean * mean
@@ -1256,8 +1312,8 @@ def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: lis
     if len(candidates) < k:
         raise ValueError(f"Cannot select exactly k={k} genes from {len(candidates)} available candidates.")
     indices = [genes.index(lookup[g]) for g in candidates]
-    expression = _dense(adata.X[:, indices])
-    if _is_count_like(adata.X):
+    expression = _dense(input_matrix[:, indices])
+    if apply_log:
         expression = np.log1p(expression)
     Z = _zscore_columns(expression)
     target = fields[side]
@@ -1293,7 +1349,7 @@ def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: lis
     selected = [candidates[i] for i in np.flatnonzero(selected_mask)]
     opt_c, opt_s = (selected, s_genes) if side == "C" else (c_genes, selected)
     final_validation = validate_gene_programs(opt_c, opt_s, mode="qubo")
-    optimized, _ = score_h5ad(path, opt_c, opt_s, gene_program_mode="qubo")
+    optimized, _ = score_h5ad(path, opt_c, opt_s, gene_program_mode="qubo", options=options)
     detail = pd.DataFrame({
         "candidate_index": np.arange(len(candidates)),
         "gene": candidates, "selected": selected_mask, "side": side, "qubo_reward": reward,
@@ -1319,6 +1375,8 @@ def optimize_genes(path: str | Path, side: str, c_genes: list[str], s_genes: lis
         "final_overlap_count": final_validation.n_overlap_genes,
         "gene_program_validation": final_validation.to_provenance(),
     }
+    if options.input_layer is not None or options.input_scale != "legacy_auto":
+        summary["input_contract"] = input_provenance
     return selected, detail, summary
 
 
@@ -1379,6 +1437,7 @@ def optimize_genes_multiseed(
     seed_count: int = 10,
     consensus_threshold: float = 0.80,
     progress: Progress | None = None,
+    options: ScoringOptions | dict | None = None,
 ) -> tuple[list[str], pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
     """Repeat the heuristic optimizer and summarize computational stability.
 
@@ -1410,7 +1469,8 @@ def optimize_genes_multiseed(
     input_validation = validate_gene_programs(c_genes, s_genes, mode="qubo")
     c_genes = input_validation.normalized_c_genes
     s_genes = input_validation.normalized_s_genes
-    baseline, baseline_fields = score_h5ad(path, c_genes, s_genes, gene_program_mode="qubo")
+    options = _coerce_options(options)
+    baseline, baseline_fields = score_h5ad(path, c_genes, s_genes, gene_program_mode="qubo", options=options)
     baseline_r = np.asarray(baseline_fields["R"], dtype=float)
     baseline_interface = np.asarray(baseline_fields["interface"], dtype=bool)
     baseline_side_genes = c_genes if side == "C" else s_genes
@@ -1435,6 +1495,7 @@ def optimize_genes_multiseed(
             iterations=iterations,
             candidate_genes=effective_candidate_genes,
             seed=seed,
+            options=options,
         )
         if effective_candidate_genes is None:
             # Freeze the first run's deterministic pool so later seeds vary only
@@ -1444,7 +1505,7 @@ def optimize_genes_multiseed(
             if gene and gene not in excluded_due_to_opposite_side:
                 excluded_due_to_opposite_side.append(gene)
         opt_c, opt_s = (selected, s_genes) if side == "C" else (c_genes, selected)
-        optimized, optimized_fields = score_h5ad(path, opt_c, opt_s, gene_program_mode="qubo")
+        optimized, optimized_fields = score_h5ad(path, opt_c, opt_s, gene_program_mode="qubo", options=options)
         optimized_r = np.asarray(optimized_fields["R"], dtype=float)
         optimized_interface = np.asarray(optimized_fields["interface"], dtype=bool)
         selected_set = {gene.upper() for gene in selected}
@@ -1572,6 +1633,8 @@ def optimize_genes_multiseed(
             "objective weights, and parameters. It does not establish biological validity or a uniquely optimal gene program."
         ),
     }
+    if options.input_layer is not None or options.input_scale != "legacy_auto":
+        summary["input_scoring_options"] = _options_to_json(options)
     return consensus_genes, runs, frequency, overlap, details, summary
 
 

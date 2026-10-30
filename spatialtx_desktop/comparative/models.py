@@ -59,7 +59,13 @@ class ComparativeConfig:
     large_batch_warning_count: int = 50
     low_regime_confidence_threshold: float = 0.10
 
+    def validate_input_contract(self) -> None:
+        if (self.scoring_options.get("input_layer") is not None
+                or self.scoring_options.get("input_scale", "legacy_auto") != "legacy_auto"):
+            raise ValueError("Explicit input source/scale is available in Main Mapper; comparative H/V integration is pending. Use X + legacy_auto for comparative analysis.")
+
     def validate(self) -> None:
+        self.validate_input_contract()
         if self.mode not in COMPARISON_MODES:
             raise ValueError(f"Unsupported comparison mode: {self.mode}")
         if not self.reference.strip() or not self.target.strip():

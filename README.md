@@ -1,4 +1,8 @@
-# SpatialTX Studio Desktop v0.68-dev
+# SpatialTX Studio Desktop v0.7.0-beta
+
+Research beta candidate, 2026-10-30. Start with [the beta guide](START_HERE_V070_BETA.md) and [release notes](RELEASE_NOTES_v0_7_0_beta.md). Adds program-zero diagnostics and per-result guidance to the default-off Reliability layer. No new clinical score, robustness gate, or scientific formula is introduced. Explicit input selection is supported in Main Mapper only.
+
+Historical release sections below are retained for context; they do not describe the current candidate's publication status.
 
 > P0 stabilization snapshot — 2026-09-10. Adds metric-specific inference gates, eligibility-aware BH-FDR, and sample-preserving paired-axis matrices. Public version remains v0.68-dev. [Full P0 report and exact regression changes](docs/P0_STABILIZATION_20260910.md). Earlier validation and release sections below describe the preserved pre-P0 baseline.
 

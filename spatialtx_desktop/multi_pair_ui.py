@@ -492,6 +492,23 @@ class MultiPairAnalysisPanel(ttk.Frame):
         reliability_notebook.add(reliability_dependence_tab, text="Axis dependence")
         reliability_notebook.add(context_dependence_tab, text="Context dependence")
         reliability_notebook.add(reliability_domain_tab, text="Score domain")
+        detection_tab = ttk.Frame(reliability_notebook, padding=4)
+        reliability_notebook.add(detection_tab, text="Detection & guidance")
+        ttk.Label(detection_tab, text=(
+            "Program zero rates, not raw-count gene detection. Denominator: valid nonnegative Activity inputs. "
+            "Direction defined uses the same valid-input denominator. N/A means unavailable, not zero. "
+            "Guidance is descriptive; no new PASS/FAIL or clinical score is calculated."
+        ), wraplength=1050, justify="left").pack(anchor="w", fill="x")
+        self.detection_tree = self._table(detection_tab, height=8)
+        self.detection_guidance_var = tk.StringVar(value="Select a Pre/Post row to read its guidance. No result yet.")
+        ttk.Label(detection_tab, textvariable=self.detection_guidance_var,
+                  wraplength=1050, justify="left").pack(anchor="w", fill="x", pady=6)
+        def show_detection_guidance(event):
+            selected = self.detection_tree.selection()
+            if selected:
+                values = self.detection_tree.item(selected[0], "values")
+                self.detection_guidance_var.set(str(values[-1]) if values else "N/A")
+        self.detection_tree.bind("<<TreeviewSelect>>", show_detection_guidance)
         self.axis_reliability_tree = self._table(reliability_summary_tab, height=10)
         self.reliability_audit_tree = self._table(reliability_audit_tab, height=10)
         ttk.Label(
@@ -592,6 +609,14 @@ class MultiPairAnalysisPanel(ttk.Frame):
             "• Direction and CA_fraction inference requires metric-level PASS in both Pre and Post: at least 30 defined "
             "spots and at least 80% of valid Activity inputs. A 50–79.9% fraction is CAUTION; below 50% or fewer than "
             "30 spots is FAIL. Descriptive values remain visible, while unsupported CI/p/FDR remain N/A.\n"
+            "• Metric-level PASS describes usable inputs for the configured comparison; it does not establish "
+            "effect size, robustness to count loss, or biological validity.\n"
+            "• Negative Direction is not evidence of immune absence. Non-detection of C genes with detected S genes "
+            "can place Direction near -1; zero observed counts do not prove biological absence.\n"
+            "• A positive difference can be extremely close to zero. Its sign alone does not establish meaningful "
+            "separation or stability. No minimum-effect cutoff is introduced here.\n"
+            "• Legacy z-score-based Balance depends on the analyzed spot population. With unchanged inputs and "
+            "no smoothing, nonnegative Activity/Direction are spot-local; do not interpret these domains as interchangeable.\n"
             "• Continuous mode is primary. Classified mode requires explicit Activity and Direction thresholds and uses "
             "only low_activity, c_dominant_active, s_dominant_active, and active_coactivation_candidate.\n"
             "• Strict canonical gene overlap blocks the reliability run after writing its audit. Axis dependence is QC only; "
@@ -846,12 +871,13 @@ class MultiPairAnalysisPanel(ttk.Frame):
     def _clear_result_display(self) -> None:
         """Remove the previous run's values before a new run can fail or finish."""
         self.last_result = None
+        self.detection_guidance_var.set("No result yet. Detection is available only after an enabled reliability run.")
         self.open_button.configure(state="disabled")
         for name in (
             "interpretation_tree", "balance_tree", "spatial_tree", "context_tree",
             "reliability_tree", "qc_tree", "axis_reliability_tree", "reliability_audit_tree",
             "axis_dependence_tree", "context_dependence_tree", "score_domain_tree",
-            "overview_tree", "cohort_tree",
+            "overview_tree", "cohort_tree", "detection_tree",
         ):
             self._fill_tree(getattr(self, name), pd.DataFrame(), [])
         for widget in (self.interpretation_text, self.context_summary_text, self.log_text):
@@ -974,6 +1000,10 @@ class MultiPairAnalysisPanel(ttk.Frame):
                 "comparison_value", "availability_status", "severity", "primary_for_classification", "reason",
             ],
         )
+        from .reliability.detection import detection_display
+        self._fill_tree(self.detection_tree, detection_display(result.reliability_pair_summary),
+                        ["pair_label", "sample_role", "axis", "valid_inputs", "C_zero", "S_zero",
+                         "both_zero", "Direction_defined", "guidance"])
         reliability_summary_display = _reliability_summary_for_display(
             result.reliability_pair_summary
         )
