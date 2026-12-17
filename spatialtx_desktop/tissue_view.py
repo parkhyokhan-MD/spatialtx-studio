@@ -31,7 +31,7 @@ select{width:100%}button[aria-pressed=true]{background:#11595b;color:white}label
 article{background:white;margin-top:14px;border-radius:10px}p{margin:8px 0}
 @media(max-width:800px){section{display:block}main{padding:10px}canvas{max-height:60vh}aside{padding:14px}}
 </style>
-<main><header><small>SPATIALTX STUDIO　/　TISSUE REVIEW　·　RESEARCH PREVIEW</small>
+<main><header><small>SPATIALTX STUDIO　/　TISSUE REVIEW　·　v0.7.2</small>
 <h1 id="title"></h1><div id="subtitle"></div></header>
 <section><figure><canvas width="1700" height="1700" id="map"></canvas></figure><aside>
 <small>01　/　LAYERS</small><h2>조직과 나란히 점검하기</h2>

@@ -2,7 +2,7 @@
 
 All notable public and development changes to SpatialTX Studio Desktop are recorded here.
 
-## v0.7.2 — 2026-12-17 (research preview)
+## v0.7.2 — 2026-12-17
 
 - Compare activity-weighted direction contrast W, unweighted direction contrast and baseline rankings in Tissue Review. Report support for adjacent pairs.
 - Inspect the current Main Mapper settings on tissue using optional local HTML export. Export spot-level review flags without changing the primary scores.

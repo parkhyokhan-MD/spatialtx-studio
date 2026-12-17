@@ -22,6 +22,6 @@ class QCHelpTests(unittest.TestCase):
                 self.assertIn(phrase, content)
             self.assertEqual(str(panel.rules_text.cget('state')), 'disabled')
             self.assertFalse(panel.reliability_layer_var.get())
-            self.assertEqual(__version__, '0.7.2-preview')
+            self.assertEqual(__version__, '0.7.2')
         finally:
             root.destroy()

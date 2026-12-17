@@ -1,8 +1,8 @@
-# SpatialTX Studio Desktop v0.7.2 · Research preview
+# SpatialTX Studio Desktop v0.7.2
 
 Explore immune and stromal RNA programs in spatial transcriptomics data. Version 0.7.2 adds **Tissue Review** and an experimental **activity-weighted boundary score (W)** for directly adjacent spots. Compare W with the original R ranking in the offline viewer. Main Mapper preserves its C/S/R scores, gradient, masks and thresholds.
 
-[Download v0.7.2](https://github.com/parkhyokhan-MD/spatialtx-studio/releases/tag/v0.7.2) · [Installation and examples](START_HERE_V072.md) · [한국어 사용 안내](START_HERE_TISSUE.md) · [Release notes](RELEASE_NOTES_v0_7_2.md)
+[**Download v0.7.2 ZIP**](https://github.com/parkhyokhan-MD/spatialtx-studio/releases/download/v0.7.2/SpatialTX_Studio_v0.7.2.zip) · [GitHub Release](https://github.com/parkhyokhan-MD/spatialtx-studio/releases/tag/v0.7.2) · [Installation and examples](START_HERE_V072.md) · [한국어 사용 안내](START_HERE_TISSUE.md) · [Release notes](RELEASE_NOTES_v0_7_2.md)
 
 **Developer note · 17 December 2026** · [Beyond balance: testing an activity-weighted boundary score](docs/DEV_NOTE_BOUNDARY_20261217.md). In eight previously examined HER2ST sections, results varied by comparison and selection fraction. W remains exploratory. [Section-level results](docs/validation_072/direction_by_sample.csv) · [Summary](docs/validation_072/direction_summary.csv)
 

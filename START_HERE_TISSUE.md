@@ -1,5 +1,5 @@
-# SpatialTX Studio v0.7.2 연구 미리보기 · 조직 대조
-기존 Main Mapper와 별도로 Tissue Review를 추가했다. 공개 연구용 사전 릴리스이며 임상용으로 검증되지 않았다.
+# SpatialTX Studio v0.7.2 · 조직 대조
+기존 Main Mapper와 별도로 Tissue Review를 추가했다. 연구용 소프트웨어로 임상용으로 검증되지 않았다.
 
 ## 실행
 - 소스 ZIP을 새 폴더에 풀고 Python 3.11 이상에서 install_desktop.bat, run_desktop.bat 순으로 실행한다. 긴 Windows 저장 경로를 피한다.

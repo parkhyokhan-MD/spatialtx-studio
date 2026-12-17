@@ -1,4 +1,4 @@
-# SpatialTX Studio Desktop v0.7.2 · Research preview
+# SpatialTX Studio Desktop v0.7.2
 
 [한국어 안내](START_HERE_TISSUE.md) · [Developer note and results](docs/DEV_NOTE_BOUNDARY_20261217.md)
 
