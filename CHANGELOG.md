@@ -2,7 +2,14 @@
 
 All notable public and development changes to SpatialTX Studio Desktop are recorded here.
 
-## v0.7.0-beta — 2026-10-30 (unpublished research candidate)
+## v0.7.2 — 2026-12-17 (research preview)
+
+- Compare activity-weighted direction contrast W, unweighted direction contrast and baseline rankings in Tissue Review. Report support for adjacent pairs.
+- Inspect the current Main Mapper settings on tissue using optional local HTML export. Export spot-level review flags without changing the primary scores.
+- Add a reproducible HER2ST comparison, section-level tables and the [December developer note](docs/DEV_NOTE_BOUNDARY_20261217.md).
+- See [installation and scope](START_HERE_V072.md) and [release notes](RELEASE_NOTES_v0_7_2.md).
+
+## v0.7.0-beta — 2026-10-30
 
 - Adds Pre/Post program-zero diagnostics and selected-row guidance in the optional Reliability layer.
 - Adds source-labelled zero counts/fractions to reliability pair-summary exports; legacy metrics and thresholds are unchanged.

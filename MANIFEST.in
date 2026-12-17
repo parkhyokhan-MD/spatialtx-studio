@@ -1,4 +1,9 @@
 include LICENSE
+include TISSUE_PROTOCOL.md
+include SCORE_REVIEW.md
+recursive-include docs/validation_072 *.csv
+include benchmark_*.py
+include spatialtx_desktop/her2_reference.json
 include CITATION.cff
 include CHANGELOG.md
 include DISCLAIMER.md

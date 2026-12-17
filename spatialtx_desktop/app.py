@@ -108,6 +108,7 @@ class SpatialTXDesktop(tk.Tk):
         header = ttk.Frame(self, padding=(18, 14, 18, 8))
         header.pack(fill="x")
         ttk.Label(header, text="SpatialTX Studio", style="Title.TLabel").pack(side="left")
+        ttk.Button(header, text="Tissue Review · W / 조직 대조", command=self._tissue_review).pack(side="left", padx=8)
         ttk.Label(header, text=f"Desktop v{__version__}  •  h5ad workflow  •  {AUTHOR}", style="Sub.TLabel").pack(side="left", padx=12, pady=(7, 0))
         ttk.Label(header, text="Research use only — not for clinical decisions", foreground="#9a3412").pack(side="right", pady=(7, 0))
 
@@ -256,7 +257,7 @@ class SpatialTXDesktop(tk.Tk):
                    command=self._load_main_parameters).pack(anchor="w", pady=(5, 0))
         input_section = ttk.Frame(settings)
         input_section.pack(fill="x", pady=(6, 0))
-        ttk.Label(input_section, text="0.69 internal — Main Mapper input options", foreground="#64748b").pack(anchor="w")
+        ttk.Label(input_section, text="Main Mapper input options", foreground="#64748b").pack(anchor="w")
         self.input_options_visible = tk.BooleanVar(value=False)
         ttk.Checkbutton(input_section, text="Advanced input settings (Main Mapper)",
                         variable=self.input_options_visible, command=self._toggle_input_options).pack(anchor="w")
@@ -283,7 +284,7 @@ class SpatialTXDesktop(tk.Tk):
         self.input_scale_widget.grid(row=1, column=2)
         ttk.Button(input_box, text="Find shared layers", command=self._refresh_input_layers).grid(row=1, column=3, padx=6)
         ttk.Label(input_box, text="legacy_auto: legacy heuristic | raw_counts: log1p once | log1p / processed: unchanged.\n"
-            "Main Mapper only in this test build. Explicit input is blocked for comparative, QUBO and Advanced Analysis.\n"
+            "Explicit inputs apply only to Main Mapper. Tissue Review reads raw counts from X.\n"
             "Layer must exist in every selected sample; no fallback to X. Scale is a declaration, not automatic verification.",
             foreground="#92400e", wraplength=650).grid(row=2, column=0, columnspan=3, sticky="w")
         ttk.Label(
@@ -299,7 +300,10 @@ class SpatialTXDesktop(tk.Tk):
         self.output_var = tk.StringVar(value=str(Path.cwd() / "desktop_results"))
         ttk.Entry(outrow, textvariable=self.output_var).pack(side="left", fill="x", expand=True)
         ttk.Button(outrow, text="Output…", command=self._browse_output).pack(side="left", padx=(6, 0))
-        ttk.Button(settings, text="Run SpatialTX scoring + maps", style="Primary.TButton", command=self._run).pack(fill="x", pady=(10, 0))
+        self.embed_tissue = tk.BooleanVar(value=False)
+        ttk.Checkbutton(settings, variable=self.embed_tissue,
+                        text="조직 대조 HTML 저장 · Includes tissue image and barcodes in exports").pack(anchor="w", pady=(5, 0))
+        ttk.Button(settings, text="Run SpatialTX scoring + maps", style="Primary.TButton", command=self._run).pack(fill="x", pady=(5, 0))
         ttk.Label(
             settings,
             text="Quantiles define relative high-score spots within each sample. See Theory & Metrics before changing defaults.",
@@ -462,7 +466,7 @@ class SpatialTXDesktop(tk.Tk):
             ("Creator", AUTHOR),
             ("Version", f"v{__version__}"),
             ("Build date", BUILD_DATE),
-            ("Edition", f"v{__version__} — internal scope-frozen build"),
+            ("Edition", "Research preview · Tissue Review and experimental W"),
         ]
         for row, (label, value) in enumerate(details):
             ttk.Label(card, text=label, font=("Segoe UI Semibold", 9)).grid(row=row, column=0, sticky="nw", pady=4)
@@ -474,9 +478,9 @@ class SpatialTXDesktop(tk.Tk):
         ttk.Label(
             description,
             text=(
-                "0.69 internal: collapsed advanced input settings, visible custom-input status, and Main Mapper parameter replay. "
-                "Explicit input source/scale is Main Mapper-only in the GUI; unsupported analysis paths are guarded. "
-                "This is not a public or clinically validated release.\n\n"
+                "Use Tissue Review to compare the experimental W ranking with the original balance field. "
+                "Main Mapper preserves its original scores and can export an offline tissue overlay. "
+                "For exploratory research only.\n\n"
                 f"SpatialTX Studio Desktop v{__version__} preserves the original Transition Mapper and adds quantitative Cx/Sx analyses. "
                 "It scores immune-side C(x) and stromal-side S(x) gene programs, constructs the balance field "
                 "R(x)=C(x)-S(x), estimates its local spatial gradient G(x), and generates exploratory interface and diffuse-transition "
@@ -684,6 +688,8 @@ class SpatialTXDesktop(tk.Tk):
             actions, text="Open selected map", command=self._open_selected_map, state="disabled"
         )
         self.open_selected_map_button.pack(side="left")
+        self.mapper_review_button = ttk.Button(actions, text="조직 대조 열기", command=self._open_mapper_review, state="disabled")
+        self.mapper_review_button.pack(side="left", padx=5)
         ttk.Button(actions, text="Open results folder", command=self._open_results).pack(side="left", padx=6)
         self.interpret_text = tk.Text(parent, wrap="word", height=16, state="disabled", background="#f8fafc", padx=10, pady=8)
         self.interpret_text.pack(fill="both", expand=True, pady=(8, 0))
@@ -889,12 +895,65 @@ class SpatialTXDesktop(tk.Tk):
         # Keep the UI readable while a data job is active; command handlers also validate state.
         self.config(cursor="" if enabled else "watch")
 
+    def _tissue_review(self) -> None:
+        if self.busy:
+            return
+        window = tk.Toplevel(self)
+        window.title(f"Tissue Review • {__version__}")
+        box = ttk.Frame(window, padding=18)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="조직 대조  /  Tissue Review", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(box, text="Experimental W · Compare weighted boundaries with the original R ranking.\n"
+                  "단일 절편 H5AD · X 원시 카운트 전용 · Main Mapper 사용자 설정과 별도 실행\n"
+                  "기본 C/S 패널, 격자 직접 이웃, 1만 카운트 환산 후 log1p를 사용합니다.\n"
+                  "조직 영상이 없으면 좌표만 표시합니다. 연구용이며 병리 판독을 대신하지 않습니다.").pack(anchor="w", pady=8)
+        samples = self._selected()
+        path = tk.StringVar(value=str(samples[0]) if len(samples)==1 else "")
+        output = tk.StringVar(value=self.output_var.get())
+        def choose():
+            f=filedialog.askopenfilename(parent=window,filetypes=[("H5AD","*.h5ad")])
+            if f:
+                path.set(f)
+        def destination():
+            f=filedialog.askdirectory(parent=window)
+            if f:
+                output.set(f)
+        for label,var,cmd in [("H5AD…",path,choose),("저장 위치…",output,destination)]:
+            row=ttk.Frame(box)
+            row.pack(fill="x",pady=3)
+            ttk.Entry(row,textvariable=var,width=55).pack(side="left",fill="x",expand=True)
+            ttk.Button(row,text=label,command=cmd).pack(side="right")
+        platform=tk.StringVar(value="visium")
+        epi=tk.BooleanVar()
+        ref=tk.BooleanVar()
+        for v,label in [("visium","Visium 표준 육각 격자 (HD 제외)"),("square","정사각 격자 (HER2ST 등)")]:
+            ttk.Radiobutton(box,variable=platform,value=v,text=label).pack(anchor="w")
+        ttk.Checkbutton(box,text="상피·기질 대조 점수 추가 (상피 조직용)",variable=epi).pack(anchor="w")
+        ttk.Checkbutton(box,text="HER2ST 연구 모델 추가 (유방암 정사각 격자 전용 · 탐색적)",variable=ref).pack(anchor="w")
+        def start():
+            if self.busy:
+                return
+            args=(path.get(),output.get(),platform.get(),epi.get() or ref.get(),ref.get())
+            if not Path(args[0]).is_file() or not args[1].strip() or (args[4] and args[2]!="square"):
+                messagebox.showerror("Tissue Review","입력·저장 위치와 격자 종류를 확인하세요.",parent=window)
+                return
+            def work():
+                try:
+                    from .tissue_cli import run
+                    self.messages.put(("tissue_done",run(*args)))
+                except Exception as exc:
+                    self.messages.put(("error",("Tissue Review",exc)))
+            window.destroy()
+            self._background(work)
+        ttk.Button(box,text="실행하고 대조 화면 열기",command=start).pack(fill="x",pady=10)
+
     def _run(self) -> None:
         if self.busy:
             messagebox.showinfo("SpatialTX is busy", "Wait for the current job to finish.", parent=self); return
         try:
             selected, (c, s), quantiles = self._selected(), self._genes(), self._quantiles()
             scoring_options = self._scoring_options()
+            embed = self.embed_tissue.get()
             if not selected:
                 raise ValueError("Select at least one sample in the scan table.")
             output = self.output_var.get().strip()
@@ -913,6 +972,7 @@ class SpatialTXDesktop(tk.Tk):
                     lambda m: self.messages.put(("log", m)),
                     *quantiles,
                     options=scoring_options,
+                    embed_tissue=embed,
                 )
                 self.messages.put(("run_done", (run_dir, summary)))
             except Exception as exc:
@@ -1089,10 +1149,24 @@ class SpatialTXDesktop(tk.Tk):
         if selection:
             self._show_interpretation_row(int(selection[0]))
 
+    def _open_mapper_review(self) -> None:
+        import webbrowser
+        selection = self.result_tree.selection()
+        if not selection or self.last_summary is None:
+            return
+        path = Path(str(self.last_summary.iloc[int(selection[0])].get("mapper_review_html", "")))
+        try:
+            if not path.is_file() or not webbrowser.open(path.resolve().as_uri()):
+                messagebox.showinfo("조직 대조", str(path), parent=self)
+        except OSError as exc:
+            messagebox.showerror("조직 대조", str(exc), parent=self)
+
     def _show_interpretation_row(self, index: int) -> None:
         if self.last_summary is None or index >= len(self.last_summary):
             return
         row = self.last_summary.reset_index(drop=True).iloc[index]
+        can_review = Path(str(row.get("mapper_review_html", ""))).is_file()
+        self.mapper_review_button.configure(state="normal" if can_review else "disabled")
         status = str(row.get("status", ""))
         if status != "ok":
             self.open_selected_map_button.configure(state="disabled")
@@ -1154,8 +1228,9 @@ class SpatialTXDesktop(tk.Tk):
         qc_flag = str(row.get("QC_flag", "PASS"))
         qc_notes = str(row.get("QC_notes", "") or "")
         qc_line = f"• QC: {qc_flag}" + (f" ({qc_notes})" if qc_notes and qc_notes.lower() != "nan" else "")
+        from .mapper_review import summary as tissue_summary
         text = (
-            f"{row.get('sample', 'Sample')} — {regime}\n\n{regime_text}\n{pattern_line}\n\n"
+            f"{row.get('sample', 'Sample')} — {regime}\n\n{tissue_summary(row)}\n\n{regime_text}\n{pattern_line}\n\n"
             "Key measurements\n"
             f"• Interface fraction: {interface:.3f}\n"
             f"• Interface coherence: {coherence:.3f}\n"
@@ -1224,6 +1299,15 @@ class SpatialTXDesktop(tk.Tk):
                 kind, payload = self.messages.get_nowait()
                 if kind == "log":
                     self._write_log(str(payload))
+                elif kind == "tissue_done":
+                    import webbrowser
+                    self.progress.stop(); self.busy = False; self._set_controls(True)
+                    self._write_log(f"Tissue Review saved: {payload}")
+                    try:
+                        if not webbrowser.open(payload.resolve().as_uri()):
+                            messagebox.showinfo("Tissue Review",str(payload),parent=self)
+                    except OSError:
+                        messagebox.showinfo("Tissue Review",str(payload),parent=self)
                 elif kind == "run_done":
                     self.last_run, summary = payload
                     self.last_summary = summary

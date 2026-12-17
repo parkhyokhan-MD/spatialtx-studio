@@ -1,4 +1,16 @@
-# SpatialTX Studio Desktop v0.7.0-beta
+# SpatialTX Studio Desktop v0.7.2 · Research preview
+
+Explore immune and stromal RNA programs in spatial transcriptomics data. Version 0.7.2 adds **Tissue Review** and an experimental **activity-weighted boundary score (W)** for directly adjacent spots. Compare W with the original R ranking in the offline viewer. Main Mapper preserves its C/S/R scores, gradient, masks and thresholds.
+
+[Download v0.7.2](https://github.com/parkhyokhan-MD/spatialtx-studio/releases/tag/v0.7.2) · [Installation and examples](START_HERE_V072.md) · [한국어 사용 안내](START_HERE_TISSUE.md) · [Release notes](RELEASE_NOTES_v0_7_2.md)
+
+**Developer note · 17 December 2026** · [Beyond balance: testing an activity-weighted boundary score](docs/DEV_NOTE_BOUNDARY_20261217.md). In eight previously examined HER2ST sections, results varied by comparison and selection fraction. W remains exploratory. [Section-level results](docs/validation_072/direction_by_sample.csv) · [Summary](docs/validation_072/direction_summary.csv)
+
+Main Mapper reports signal support and image bounds separately. Enable HTML export to see the current run over tissue. Review files can contain images and spot barcodes. Keep sensitive results local. Research use only. The software has no established diagnostic or treatment-selection use.
+
+The following sections describe earlier versions.
+
+## SpatialTX Studio Desktop v0.7.0-beta
 
 Research beta candidate, 2026-10-30. Start with [the beta guide](START_HERE_V070_BETA.md) and [release notes](RELEASE_NOTES_v0_7_0_beta.md). Adds program-zero diagnostics and per-result guidance to the default-off Reliability layer. No new clinical score, robustness gate, or scientific formula is introduced. Explicit input selection is supported in Main Mapper only.
 

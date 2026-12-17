@@ -826,6 +826,7 @@ def score_adata(
     fields = {
         "coords": coords, "C": C, "S": S, "R": R, "G": G,
         "C_activity": C_activity, "S_activity": S_activity,
+        "activity_source_check": bool(np.isfinite(expression).all() and (expression >= 0).all()),
         "high_c": classification["high_c"],
         "high_s": classification["high_s"],
         "high_g": classification["high_g"],
@@ -952,6 +953,9 @@ def write_analysis_report(path: str | Path, metrics: dict) -> Path:
             "No localized interface-like candidates or transition metrics were reported.",
             "Spatial map generation was disabled for this sample.",
         ])
+    if "mapper_frame_status" in metrics or metrics.get("mapper_review_error"):
+        from .mapper_review import summary as review_summary
+        spatial_lines.extend(["", review_summary(metrics)])
     output.write_text("\n".join(expression_lines + [""] + spatial_lines) + "\n", encoding="utf-8")
     return output
 
@@ -1082,7 +1086,7 @@ def load_scoring_parameters(path: str | Path) -> dict:
 def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_genes: list[str],
               progress: Progress | None = None, c_q: float = .80, s_q: float = .80, g_q: float = .60,
               options: ScoringOptions | dict | None = None,
-              gene_program_mode: str = "custom") -> tuple[Path, pd.DataFrame]:
+              gene_program_mode: str = "custom", *, embed_tissue: bool = False) -> tuple[Path, pd.DataFrame]:
     options = _coerce_options(options)
     if not paths:
         raise ValueError("Select at least one h5ad sample.")
@@ -1105,6 +1109,7 @@ def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_
         "gene_program_validation": gene_validation.to_provenance(),
         "interface_quantiles": {"C": c_q, "S": s_q, "G": g_q},
         "spatial_neighbors_k": 6,
+        "embed_tissue": embed_tissue,
         "scoring_options": _options_to_json(options),
     }, indent=2), encoding="utf-8")
     rows: list[dict] = []
@@ -1128,8 +1133,9 @@ def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_
                 )
                 if memory_info.get("warning"):
                     progress(f"  Warning: {memory_info['warning']}")
-            metrics, fields = score_h5ad(
-                path,
+            adata = _read_h5ad(path)
+            metrics, fields = score_adata(
+                adata,
                 c_genes,
                 s_genes,
                 c_q,
@@ -1137,11 +1143,22 @@ def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_
                 g_q,
                 options=options,
                 preflight_info=memory_info,
+                source_path=path,
                 gene_program_mode=gene_program_mode,
             )
             metrics["source_sample_name"] = base_name
             metrics["sample"] = sample_name
             if fields.get("spatial_available", False):
+                try:
+                    from .mapper_review import export as export_check, summary as review_summary
+                    metrics.update(export_check(adata, fields, metrics, options, sample_dir,
+                                                c_genes, s_genes, (c_q, s_q, g_q), embed_tissue))
+                    if progress:
+                        progress(review_summary(metrics))
+                except Exception as exc:
+                    metrics["mapper_review_error"] = str(exc) or type(exc).__name__
+                    if progress:
+                        progress("Tissue check unavailable: "+metrics["mapper_review_error"])
                 png = save_spatial_map(sample_dir / f"{sample_name}_spatialtx_maps.png", metrics, fields)
                 metrics["spatial_map_png"] = str(png)
             else:
@@ -1180,6 +1197,8 @@ def run_batch(paths: list[Path], output_root: str | Path, c_genes: list[str], s_
             rows.append({"sample": sample_name, "source_sample_name": base_name, "source_h5ad": str(path), "status": f"error: {exc}"})
             if progress:
                 progress(f"  Error: {exc}")
+        finally:
+            adata = None
     summary = pd.DataFrame(rows)
     summary.to_csv(run_dir / "spatialtx_summary.csv", index=False)
     successful = sum(str(row.get("status", "")) == "ok" for row in rows)

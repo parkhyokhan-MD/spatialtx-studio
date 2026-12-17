@@ -1,11 +1,14 @@
 cff-version: 1.2.0
-message: "Research development source snapshot, not a tagged release. Cite the exact software version and source revision used."
+message: "Please cite this software and record the source revision, gene programs and analysis settings."
 type: software
 title: "SpatialTX Studio Desktop"
-version: "0.68-dev"
+version: "0.7.2-preview"
+date-released: 2026-12-17
+repository-code: "https://github.com/parkhyokhan-MD/spatialtx-studio"
+url: "https://github.com/parkhyokhan-MD/spatialtx-studio/releases/tag/v0.7.2"
 authors:
   - family-names: Park
     given-names: Hyokhan
     suffix: MD
 license: Apache-2.0
-abstract: "A research-use-only development snapshot for C/S transition mapping, paired comparison, and descriptive within-slide H/V context-dependence auditing."
+abstract: "A research preview for spatial transcriptomics, immune and stromal program maps, paired comparison, tissue overlays and experimental activity-weighted edge ranking."
