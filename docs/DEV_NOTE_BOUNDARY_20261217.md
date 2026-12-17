@@ -14,6 +14,16 @@ In the [YUBOISE melanoma example](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi
 
 Main Mapper preserves the original scores and masks. Its optional HTML view displays the actual run, including custom panels. **Tissue Review** runs a separate comparison with fixed panels, immediate neighbors and an optional W layer. The desktop viewer and [reproduction script](../benchmark_direction.py) use the [same implementation](../spatialtx_desktop/weighted_boundary.py).
 
+## What the two rankings select
+
+| G2 · Interface first | G2 · Experimental W |
+|---|---|
+| ![44 neighboring pairs selected by the interface-first ranking](screenshots/v072/G2-interface-5.webp) | ![44 neighboring pairs selected by W](screenshots/v072/G2-w-5.webp) |
+
+Each view shows the top 5% of 867 eligible pairs across G2. The rankings share 15 of 44 selections. The turquoise lines identify selections only. The pathology comparison below restricts eligibility to specific classes before selecting pairs. [Full viewer, 10% maps and reproduction steps](screenshots/v072).
+
+H&E and data adapted from [Alma Andersson, HER2ST, 2020](https://doi.org/10.5281/zenodo.3957257), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Images resized and overlaid by SpatialTX Studio.
+
 ## How W works
 
 Let c and s be the nonnegative program means before per-gene centering. In this experiment they come from the default Main Mapper input transform on each raw count matrix. The separate library-size-normalized fields in Tissue Review do not enter W.

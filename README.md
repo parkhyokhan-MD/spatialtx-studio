@@ -8,6 +8,18 @@ Explore immune and stromal RNA programs in spatial transcriptomics data. Version
 
 Main Mapper reports signal support and image bounds separately. Enable HTML export to see the current run over tissue. Review files can contain images and spot barcodes. Keep sensitive results local. Research use only. The software has no established diagnostic or treatment-selection use.
 
+### Tissue Review in v0.7.2
+
+| HER2ST G2 · H&E | Interface first · 5% | Experimental W · 5% |
+|---|---|---|
+| ![G2 histology](docs/screenshots/v072/G2-he.webp) | ![Original interface-first ranking](docs/screenshots/v072/G2-interface-5.webp) | ![Activity-weighted ranking](docs/screenshots/v072/G2-w-5.webp) |
+
+The turquoise lines mark selected neighboring spots. Both rankings select 44 of 867 pairs across the section and share 15. This overlap describes how the rankings differ. The annotated-region benchmark uses a separate subset.
+
+[Open Tissue Review screenshots and reproduction steps](docs/screenshots/v072) · [Visit the interactive comparison](https://spatialtx-studio-research.parkhyokhan.chatgpt.site/#tissue-comparison)
+
+H&E and data adapted from [Alma Andersson, HER2ST, 2020](https://doi.org/10.5281/zenodo.3957257), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Images resized and overlaid by SpatialTX Studio.
+
 The following sections describe earlier versions.
 
 ## SpatialTX Studio Desktop v0.7.0-beta
